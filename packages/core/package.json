@@ -1,6 +1,6 @@
 {
   "name": "@solidora/process",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": false,
   "description": "Solid processes. Own run. Better tests.",
   "keywords": [
