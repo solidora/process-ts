@@ -1,6 +1,8 @@
-# @solidora
+# @solidora/process
 
-## Solid core. Own state. Better tests.
+[![CodSpeed](https://img.shields.io/endpoint?url=https://codspeed.io/badge.json)](https://app.codspeed.io/solidora/process-ts?utm_source=badge)
+
+## Solid processes. Own run. Better tests.
 
 <p align="center">
   <a href="https://solidora.github.io">
@@ -11,10 +13,17 @@
   </a>
 </p>
 
+Injectable processes for TypeScript and JavaScript: run programs, stream their output and send them signals, through an `IProcessProvider`.  
+Swap in a deterministic provider when tests need programs that answer, fail or hang on demand.
+
+**`@solidora/process` is still in a PRE-MAJOR version and subject to BREAKING CHANGES!**
+
+See [packages/core](./packages/core) for the API and details.
+
 ## Compatibility
 
 [See compatibility](https://solidora.github.io/typescript/#compatibility)
 
 ## License
 
-[MIT](./LICENSE)
+[MIT](https://github.com/solidora/process-ts/blob/main/LICENSE)

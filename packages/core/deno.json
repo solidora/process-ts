@@ -1,0 +1,18 @@
+{
+  "name": "@solidora/process",
+  "version": "0.0.0",
+  "exports": {
+    ".": "./src/index.ts",
+    "./deterministic": "./src/deterministic.ts"
+  },
+  "imports": {
+    "@solidora/core": "jsr:@solidora/core@^0.2.0"
+  },
+  "publish": {
+    "include": [
+      "src",
+      "LICENSE",
+      "README.md"
+    ]
+  }
+}

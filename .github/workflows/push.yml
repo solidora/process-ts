@@ -1,0 +1,156 @@
+name: Push
+
+# Runs once per pushed commit: GitHub shows these checks on the commit's pull request too, so a
+# PR does not run them a second time. What only a pull request can check lives in
+# pull-request.yml, which also calls this workflow for the PRs whose branch never runs it on push
+# (forks, and release-please's branch, pushed with GITHUB_TOKEN).
+on:
+  push:
+    branches: "**"
+  workflow_call:
+
+# A newer push makes the previous, still-running run obsolete - cancel it rather than let it
+# finish for nothing. github.ref is unique per branch (and per PR when called from
+# pull-request.yml). The group name is literal: in a called workflow github.workflow is the
+# caller's name, which would share the caller's own group.
+concurrency:
+  group: push-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  workflow-conventions:
+    name: "[shared] Check workflow conventions"
+    # How the workflows name and pin what they take from the shared solidora repositories. Its own
+    # job, so a temporary pin to an unmerged _workflows branch stays red here without hiding the rest.
+    uses: solidora/_workflows/.github/workflows/workflow-conventions.yml@main
+
+  lint-commits:
+    name: "[shared] Lint commits"
+    uses: solidora/_workflows/.github/workflows/lint-commits.yml@main
+
+  dependency-audit:
+    name: "[shared] Audit dependencies"
+    # The whole tree from bun.lock: fails on advisories this push introduces, reports the rest.
+    uses: solidora/_workflows/.github/workflows/ts-dependency-audit.yml@main
+
+  # Builds once; every job below restores its packages/*/dist instead of building again.
+  build:
+    name: "[shared] Build"
+    needs: lint-commits
+    uses: solidora/_workflows/.github/workflows/ts-build.yml@main
+
+  check:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      # Deno: each package's `check` script also dry-runs its JSR publish.
+      - name: "[shared] Set up the TypeScript toolchain"
+        uses: solidora/_workflows/actions/setup-ts@main
+        with:
+          deno: true
+
+      # The packages type-check against each other's built types.
+      - name: "[shared] Restore the build"
+        uses: solidora/_workflows/actions/restore-build@main
+
+      # Package metadata nothing else checks: runtime floors, release registration, badges, keywords, peers.
+      - name: "[shared] Check workspace conventions"
+        uses: solidora/_workflows/actions/workspace-conventions@main
+
+      - run: vp run check
+
+  test:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: "[shared] Set up the TypeScript toolchain"
+        uses: solidora/_workflows/actions/setup-ts@main
+
+      - name: "[shared] Restore the build"
+        uses: solidora/_workflows/actions/restore-build@main
+
+      - run: vp test --coverage
+
+      # Coverage and the JUnit report, for the fallow, Codecov and tests count badge jobs.
+      - name: "[shared] Save the test reports"
+        uses: solidora/_workflows/actions/save-test-reports@main
+
+  fallow:
+    name: "[shared] Fallow"
+    needs: test
+    uses: solidora/_workflows/.github/workflows/ts-fallow.yml@main
+    with:
+      badge-prefix: process-ts
+      gist-id: ${{ vars.SOLIDORA_SHARED_GIST_ID }}
+    secrets:
+      gist-token: ${{ secrets.SOLIDORA_SHARED_GIST_TOKEN }}
+
+  codecov:
+    name: "[shared] Upload to Codecov"
+    needs: test
+    permissions:
+      contents: read
+      # Codecov authenticates the upload through GitHub OIDC, so no CODECOV_TOKEN secret is needed.
+      id-token: write
+    uses: solidora/_workflows/.github/workflows/upload-codecov.yml@main
+
+  tests-count-badge:
+    name: "[shared] Tests count badge"
+    needs: test
+    uses: solidora/_workflows/.github/workflows/tests-count-badge.yml@main
+    with:
+      badge-prefix: process-ts
+      gist-id: ${{ vars.SOLIDORA_SHARED_GIST_ID }}
+    secrets:
+      gist-token: ${{ secrets.SOLIDORA_SHARED_GIST_TOKEN }}
+
+  mutation:
+    name: "[shared] Mutation testing"
+    needs: build
+    uses: solidora/_workflows/.github/workflows/ts-mutation.yml@main
+    with:
+      badge-prefix: process-ts
+      gist-id: ${{ vars.SOLIDORA_SHARED_GIST_ID }}
+    secrets:
+      gist-token: ${{ secrets.SOLIDORA_SHARED_GIST_TOKEN }}
+
+  packages:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: "[shared] Set up the TypeScript toolchain"
+        uses: solidora/_workflows/actions/setup-ts@main
+
+      - name: "[shared] Restore the build"
+        uses: solidora/_workflows/actions/restore-build@main
+
+      # The test suites import the build output by path, so they never see the
+      # tarball npm would actually publish. Pack it and check it here instead.
+      - name: "[shared] Verify the packages"
+        uses: solidora/_workflows/actions/verify-packages@main
+
+      # The e2e smoke scenarios on this Node; the floor runtimes run in the runtime-floor job.
+      - run: vp run @solidora/process-test-e2e#e2e
+
+      # The built types on the README minimum TypeScript (5.2), with the shared action's locked compiler.
+      - name: "[shared] Check types on the TypeScript floor"
+        uses: solidora/_workflows/actions/typescript-floor@main
+        with:
+          projects: |
+            packages/test-e2e/tsconfig.ts-5.2.json
+            packages/test-e2e/tsconfig.ts-5.2.cjs.json
+
+  runtime-floor:
+    name: "[shared] Runtime floor"
+    # The built packages on the oldest Node, Bun and Deno their engines field supports.
+    needs: build
+    uses: solidora/_workflows/.github/workflows/ts-runtime-floor.yml@main

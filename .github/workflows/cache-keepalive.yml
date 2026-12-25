@@ -1,0 +1,16 @@
+name: Keep caches alive
+
+# GitHub removes a cache after 7 days without access. The shared workflow restores the caches
+# the shared actions write; only the schedule has to live here.
+on:
+  schedule:
+    - cron: "0 4 */3 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  keepalive:
+    name: "[shared] Keep caches alive"
+    uses: solidora/_workflows/.github/workflows/cache-keepalive.yml@main

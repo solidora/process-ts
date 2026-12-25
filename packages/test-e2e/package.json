@@ -1,0 +1,16 @@
+{
+  "name": "@solidora/process-test-e2e",
+  "private": true,
+  "description": "Library tests e2e",
+  "type": "module",
+  "scripts": {
+    "e2e": "node --test \"src/**/*.smoke.ts\"",
+    "check:ts-floor": "vp dlx -s -p typescript@5.2.2 tsc -p tsconfig.ts-5.2.json && vp dlx -s -p typescript@5.2.2 tsc -p tsconfig.ts-5.2.cjs.json"
+  },
+  "dependencies": {
+    "@solidora/process": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "20.4.10"
+  }
+}

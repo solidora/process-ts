@@ -1,0 +1,34 @@
+{
+  "name": "process-ts",
+  "private": true,
+  "workspaces": [
+    "packages/*"
+  ],
+  "type": "module",
+  "scripts": {
+    "ready": "vp run build && vp run check && vp run verify-packages && vp run @solidora/process-test-e2e#e2e && vp run @solidora/process-test-e2e#check:ts-floor && vp run test --coverage && vp run fallow && vp run mutation",
+    "prepare": "vp config",
+    "build": "vp run -r build",
+    "clean": "rimraf -g node_modules packages/**/dist/** packages/**/node_modules/** coverage/* reports/mutation",
+    "test": "vp test",
+    "fallow": "fallow --coverage coverage/coverage-final.json"
+  },
+  "devDependencies": {
+    "@codspeed/vitest-plugin": "6.1.1",
+    "@types/node": "26.6.12",
+    "@vitest/coverage-v8": "5.1.2",
+    "fallow": "^3.53.0",
+    "rimraf": "^6.1.4",
+    "typescript": "^7.0.2",
+    "vite-plus": "catalog:",
+    "vitest": "catalog:"
+  },
+  "engines": {
+    "node": ">=26.13.1"
+  },
+  "packageManager": "bun@1.4.4",
+  "catalog": {
+    "vite-plus": "~1.11.0",
+    "vitest": "~5.1.2"
+  }
+}

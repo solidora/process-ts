@@ -28,6 +28,10 @@ updates:
       prefix: "chore"
       prefix-development: "chore"
       include: "scope"
+    # Its major version is Node's: the one the repository runs on, and the floor's in the e2e package.
+    ignore:
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
