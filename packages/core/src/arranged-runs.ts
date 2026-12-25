@@ -24,15 +24,19 @@ export type RunEvent =
   | { readonly kind: "signal"; readonly signal: ProcessSignal }
   | { readonly kind: "delay"; readonly delay: IProcessDuration };
 
-/** A run, checked and copied. */
-export interface IRun {
-  readonly args: readonly string[] | undefined;
-  readonly exitCode: number;
+/** How a run goes: what it receives first, then what happens. */
+interface IRunScenario {
   /** Whether the whole input is received before the first event. */
   readonly receivesAll: boolean;
   /** What it must then be, if not anything. */
   readonly input: Uint8Array | undefined;
   readonly events: readonly RunEvent[];
+}
+
+/** A run, checked and copied. */
+export interface IRun extends IRunScenario {
+  readonly args: readonly string[] | undefined;
+  readonly exitCode: number;
 }
 
 /** What a program was declared to do. */
@@ -65,17 +69,21 @@ function readEvent(event: unknown): RunEvent {
   return { kind, bytes: copy(`An event's ${kind}`, value) };
 }
 
-function readEvents(run: Readonly<Record<string, unknown>>): Partial<IRun> {
+function readEvents(run: Readonly<Record<string, unknown>>): IRunScenario {
   const { eventSequence } = run;
   if (!Array.isArray(eventSequence)) throw new TypeError("An eventSequence must be an array");
   const mixed = WHOLE_KEYS.find((key) => run[key] !== undefined);
   if (mixed !== undefined) {
     throw new TypeError(`A run with an eventSequence can't have ${mixed}: make it an event`);
   }
-  return { receivesAll: false, events: (eventSequence as unknown[]).map(readEvent) };
+  return {
+    receivesAll: false,
+    input: undefined,
+    events: (eventSequence as unknown[]).map(readEvent),
+  };
 }
 
-function readWhole(run: Readonly<Record<string, unknown>>): Partial<IRun> {
+function readWhole(run: Readonly<Record<string, unknown>>): IRunScenario {
   const [input, output, errorOutput] = WHOLE_KEYS.map((key) =>
     run[key] === undefined ? undefined : copy(`A run's ${key}`, run[key]),
   );
@@ -94,9 +102,6 @@ function readRun(run: unknown): IRun {
   return {
     args: args === undefined ? undefined : readArgs("A run's args", args),
     exitCode: exitCode as number,
-    receivesAll: false,
-    input: undefined,
-    events: [],
     ...(others.eventSequence === undefined ? readWhole(others) : readEvents(others)),
   };
 }

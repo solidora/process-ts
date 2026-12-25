@@ -81,6 +81,7 @@ describe("the runs of a program", () => {
   it("throws for args without a run", async () => {
     const { run } = withRuns([{ args: ["a"] }, { args: ["b"] }]);
 
+    await expect(run("tool", ["a", "b"])).rejects.toThrow("has no arranged run");
     await expect(run("tool", ["c"])).rejects.toThrow(
       'run("tool", ["c"]) has no arranged run: withFixedRun() has the args ["a"], ["b"]',
     );
@@ -114,6 +115,7 @@ describe("the runs of a program", () => {
       });
       expect((await run("git", ["push"])).output).toBe("done");
       await expect(run("git")).rejects.toThrow(RangeError);
+      await expect(run("git")).rejects.toThrow('run of "git"');
     }
     await expect(builder.create().run("git", ["push"])).rejects.toThrow(
       'run("git", ["push"]) was called, but the next arranged run has the args ["pull"]',
@@ -134,12 +136,38 @@ describe("the runs of a program", () => {
     ]);
   });
 
+  it.each([
+    "programNotFound",
+    "currentDirectoryNotFound",
+    "permissionDenied",
+    "fileNotFound",
+    "fileAlreadyExists",
+    "other",
+  ] as const)("can fail to start: %s", async (reason) => {
+    const { run } = asArranged((arrange) =>
+      arrange.forProcess("svn", (svn) => svn.withFailure(reason)),
+    ).create();
+
+    await expect(run("svn")).rejects.toMatchObject({ reason });
+  });
+
+  it("tells once each input that a call can have", async () => {
+    const { run } = withRuns([{ args: ["a"], input: "1" }]);
+
+    await expect(run("tool", ["a"])).rejects.toThrow(
+      /^"tool" received the input "", but its arranged run expects "1"$/,
+    );
+  });
+
   it("can't be started when it has a failure", async () => {
     const { run } = asArranged((arrange) =>
       arrange.forProcess("svn", (svn) => svn.withFailure("programNotFound")),
     ).create();
 
-    await expect(run("svn")).rejects.toMatchObject({
+    const error: unknown = await run("svn").catch((thrown: unknown) => thrown);
+
+    expect(error).not.toHaveProperty("cause");
+    expect(error).toMatchObject({
       name: "ProcessError",
       message: `"svn" can't be started: programNotFound`,
       reason: "programNotFound",
@@ -178,6 +206,26 @@ describe("the events of a run", () => {
 
     expect(result).toEqual({ exitCode: 5, errorOutput: "careful" });
     expect(answers.pieces).toEqual(["name? ", "hi bob, age? "]);
+  });
+
+  it("only takes from the input what each event expects", async () => {
+    const { run } = withEvents({ input: "bob" }, { input: "12" }, { input: "end" });
+
+    expect(
+      await run("tool", [], { input: { stream: streamOf("b", "ob1", "2e", "nd") } }),
+    ).toMatchObject({ exitCode: 5 });
+  });
+
+  it("has no empty last line", async () => {
+    const { streamRun } = withRuns([{ output: "a\n\nb\n" }]);
+
+    expect(await collect(streamRun("tool", [], { as: "lines" }).output)).toEqual(["a", "", "b"]);
+  });
+
+  it("prints no empty piece", async () => {
+    const { streamRun } = withEvents({ output: "" }, { output: "a" }, { output: "" });
+
+    expect(await collect(streamRun("tool", [], { as: "bytes" }).output)).toHaveLength(1);
   });
 
   it("throws as soon as an input is wrong, or ends too early", async () => {
@@ -241,6 +289,16 @@ describe("the events of a run", () => {
     expect(await running.waitForExit()).toEqual({ exitCode: 0 });
     expect(stream.text).toBe("late");
   });
+
+  it.each(["SIGTERM", "SIGINT", "SIGHUP", "SIGUSR1", "SIGUSR2"] as const)(
+    "can wait for %s",
+    async (signal) => {
+      const running = withEvents({ signal }).streamRun("tool");
+      running.sendSignal(signal);
+
+      expect(await running.waitForExit()).toEqual({ exitCode: 5 });
+    },
+  );
 
   it("keeps a signal until an event waits for it", async () => {
     const { streamRun } = withEvents(
@@ -366,6 +424,36 @@ describe("the paths of a call", () => {
     });
 
     expect(files.contents.get("log")).toBe("123");
+  });
+
+  it("opens a path given for both outputs once", async () => {
+    const files = new MemoryFiles();
+    const log = { path: "log", whenExists: "throw" } as const;
+    await withRuns([{ output: "a", errorOutput: "b" }], files).run("tool", [], {
+      output: log,
+      errorOutput: log,
+    });
+
+    expect(files.contents.get("log")).toBe("ab");
+  });
+
+  it.each([
+    ["notFound", "fileNotFound"],
+    ["notADirectory", "fileNotFound"],
+    ["alreadyExists", "fileAlreadyExists"],
+    ["permissionDenied", "permissionDenied"],
+    ["noSpace", "other"],
+  ])("tells the reason %s of a filesystem as %s", async (reason, expected) => {
+    const files = new MemoryFiles();
+    vi.spyOn(files.file, "streamRead").mockImplementation(() => {
+      throw filesystemError(reason);
+    });
+    const { run } = withRuns([{}], files);
+
+    await expect(run("tool", [], { input: { path: "a" } })).rejects.toMatchObject({
+      reason: expected,
+    });
+    expect(files.file.streamRead).toHaveBeenCalledWith("a", { as: "bytes" });
   });
 
   it("tells a file that can't be opened, and closes the others", async () => {
@@ -496,6 +584,26 @@ describe("what can't be declared", () => {
     [
       "A program has either fixed runs",
       git((runs) => {
+        runs.withRunSequence([]);
+        return runs.withFailure("other");
+      }),
+    ],
+    ["e.g. (arrange) => arrange.forProcess(", arranged(() => {})],
+    ["e.g. (git) => git.withFixedRun(", git((runs) => runs)],
+    ["needs its function to declare something", git(() => undefined)],
+    [
+      "withTimeSource() takes a time provider",
+      arranged((arrange: IArrangedProcessOptions) => arrange.withTimeSource(undefined as never)),
+    ],
+    [
+      "withFilesystemSource() takes a filesystem",
+      arranged((arrange: IArrangedProcessOptions) =>
+        arrange.withFilesystemSource(undefined as never),
+      ),
+    ],
+    [
+      "A program has either fixed runs",
+      git((runs) => {
         runs.withFailure("other");
         return runs.withFixedRun({});
       }),
@@ -506,12 +614,16 @@ describe("what can't be declared", () => {
     ],
     ["A run must be an object, not null", fixed(null)],
     ["A run's args must be an array", fixed({ args: "status" })],
+    ["A run's exitCode must be a whole number, not NaN", fixed({ exitCode: NaN })],
     ["A run's exitCode must be a whole number, not 1.5", fixed({ exitCode: 1.5 })],
     ["A run's exitCode must be a whole number, not -1", fixed({ exitCode: -1 })],
     ["A run's output must be a string or a Uint8Array", fixed({ output: 1 })],
     ["An eventSequence must be an array", fixed({ eventSequence: {} })],
     ["A run with an eventSequence can't have output", fixed({ eventSequence: [], output: "a" })],
-    ["must be exactly one of { input }, { output }", event({ input: "a", output: "b" })],
+    [
+      "An event of the eventSequence must be exactly one of { input }, { output }",
+      event({ input: "a", output: "b" }),
+    ],
     ["An event's input must be a string", event({ input: 1 })],
     [`An event's signal must be "SIGTERM"`, event({ signal: "SIGKILL" })],
     ["An event's delay must be an object, not 1", event({ delay: 1 })],

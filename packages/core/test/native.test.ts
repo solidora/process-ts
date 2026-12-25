@@ -2,9 +2,9 @@ import * as childProcess from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import { createProcessProvider } from "../src/index.ts";
-import { NativeHost } from "../src/native-host.ts";
+import { type IEndDelays, NativeHost } from "../src/native-host.ts";
 import type { INodeModules } from "../src/node-modules.ts";
 import { createProvider } from "../src/process-provider.ts";
 import { createNativeProcessProvider } from "../src/system-builder.ts";
@@ -24,6 +24,43 @@ const withNode = (modules: Partial<INodeModules>) =>
 const deno1 = withNode({
   process: { ...process, versions: { ...process.versions, deno: "1.43.0" } },
 });
+
+/** The provider, and the programs it started. */
+function watchPrograms(delays?: IEndDelays) {
+  const started: childProcess.ChildProcess[] = [];
+  const kills: unknown[] = [];
+  const spawn = vi.fn((program: string, args: string[], options: childProcess.SpawnOptions) => {
+    const child = childProcess.spawn(program, args, options);
+    vi.spyOn(child, "kill").mockImplementation((signal) => {
+      kills.push(signal);
+      return childProcess.ChildProcess.prototype.kill.call(child, signal);
+    });
+    started.push(child);
+    return child;
+  });
+  const watched = { ...node, childProcess: { spawn: spawn as never } };
+  return { ...createProvider(new NativeHost(watched, delays)), spawn, started, kills };
+}
+
+/** Files, with how many of them are open. */
+function watchFiles() {
+  const opened = new Set<number>();
+  const files = {
+    ...fs,
+    openSync: (...args: Parameters<typeof fs.openSync>) => {
+      const descriptor = fs.openSync(...args);
+      opened.add(descriptor);
+      return descriptor;
+    },
+    closeSync: (descriptor: number) => {
+      opened.delete(descriptor);
+      fs.closeSync(descriptor);
+    },
+  };
+  return { files, opened };
+}
+
+const errorWith = (code: string): Error => Object.assign(new Error(code), { code });
 
 const isAlive = (pid: number): boolean => {
   try {
@@ -72,6 +109,21 @@ describe("the start of a program", () => {
     expect(given).toEqual({ PATH: "new", Kept: "kept" });
   });
 
+  it.each([
+    ["linux", { PATH: "new" }, { Path: "old", PATH: "new" }],
+    ["win32", undefined, { Path: "old" }],
+  ] as const)("keeps the other variables on %s", async (platform, added, expected) => {
+    const { spawn } = watchPrograms();
+    spawn.mockImplementation(() => childProcess.spawn(NODE, ["--version"]));
+    const { run } = withNode({
+      childProcess: { spawn: spawn as never },
+      process: { env: { Path: "old" }, platform, versions: process.versions },
+    });
+    await run("a", [], added === undefined ? {} : { environmentVariables: added });
+
+    expect(spawn.mock.calls[0][2].env).toEqual(expected);
+  });
+
   it("gives the arguments as they are, without a shell", async () => {
     const args = ["$HOME", "a b", "*", "; ls", '"'];
 
@@ -94,18 +146,72 @@ describe("the start of a program", () => {
   });
 
   it("never signals the current program in the place of one that can't start", async () => {
-    let signals = 0;
-    const count = (): void => {
-      signals++;
-    };
-    process.on("SIGHUP", count);
+    const { streamRun, kills } = watchPrograms();
     const running = streamRun("solidora-no-such-program");
     running.sendSignal("SIGHUP");
     await running.dispose();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    process.off("SIGHUP", count);
 
-    expect(signals).toBe(0);
+    // Without a pid, Node would signal its own group.
+    expect(kills).toEqual([]);
+  });
+
+  it("shows no window, and has no input it isn't given", async () => {
+    const { run, spawn } = watchPrograms();
+    await run(NODE, ["--version"]);
+
+    expect(spawn.mock.calls[0][2]).toMatchObject({
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  });
+
+  it.each([
+    ["ENOENT", "programNotFound"],
+    ["ENOTDIR", "programNotFound"],
+    ["EACCES", "permissionDenied"],
+    ["EPERM", "permissionDenied"],
+    ["EMFILE", "other"],
+  ])("reads the code %s of the system as %s", async (code, reason) => {
+    const spawn = (): never => {
+      throw errorWith(code);
+    };
+
+    await expect(withNode({ childProcess: { spawn } }).run("a")).rejects.toMatchObject({ reason });
+  });
+
+  it.each([
+    ["ENOENT", "fileNotFound"],
+    ["ENOTDIR", "fileNotFound"],
+    ["EEXIST", "fileAlreadyExists"],
+    ["EACCES", "permissionDenied"],
+    ["EPERM", "permissionDenied"],
+    ["EMFILE", "other"],
+  ])("reads the code %s of a file as %s", async (code, reason) => {
+    const openSync = (): never => {
+      throw errorWith(code);
+    };
+
+    await expect(
+      withNode({ fs: { ...fs, openSync } }).run("a", [], { input: { path: "b" } }),
+    ).rejects.toMatchObject({ reason });
+  });
+
+  it.each<[Partial<Record<"bun" | "deno", string>>, "number" | "string"]>([
+    [{}, "number"],
+    [{ deno: "1.43.0" }, "string"],
+    [{ deno: "2.1.0" }, "number"],
+    [{ deno: "10.0.0" }, "number"],
+    [{ bun: "1.1.27" }, "string"],
+    [{ bun: "1.2.0" }, "number"],
+    [{ bun: "1.10.0" }, "number"],
+  ])("gives the open files to the program, unless on %j", async (versions, given) => {
+    const { spawn } = watchPrograms();
+    const process_ = { ...process, versions: { ...process.versions, ...versions } };
+    const { run } = withNode({ childProcess: { spawn: spawn as never }, process: process_ });
+    await run(NODE, PRINT, { output: { path: join(createDirectory(), "out") } });
+
+    const { stdio } = spawn.mock.calls[0][2];
+    expect(typeof (stdio as unknown[])[1]).toBe(given);
   });
 
   it("throws it from the loops and waitForExit of streamRun", async () => {
@@ -123,6 +229,14 @@ describe("the start of a program", () => {
     await expect(run(NODE, [], { currentDirectory })).rejects.toMatchObject({
       reason: "currentDirectoryNotFound",
       message: `"${NODE}" can't be started: currentDirectoryNotFound ("${currentDirectory}")`,
+    });
+  });
+
+  it("tells a missing program, even with a current directory that exists", async () => {
+    const currentDirectory = createDirectory();
+
+    await expect(run("solidora-no-such-program", [], { currentDirectory })).rejects.toMatchObject({
+      reason: "programNotFound",
     });
   });
 
@@ -154,6 +268,7 @@ describe("the start of a program", () => {
     const browser = createNativeProcessProvider({ ...node, childProcess: {} } as INodeModules);
 
     expect(() => browser.asNative().create()).toThrow(TypeError);
+    expect(() => browser.asNative().create()).toThrow("needs node:child_process");
   });
 });
 
@@ -222,6 +337,39 @@ describe.each([
   });
 });
 
+it.each([
+  ["given to the program", process.versions],
+  ["given piece by piece", { ...process.versions, deno: "1.43.0" }],
+])("closes every file it opened, %s", async (_way, versions) => {
+  const { files, opened } = watchFiles();
+  const { run } = withNode({ fs: files, process: { ...process, versions } });
+  const path = join(createDirectory(), "log");
+  fs.writeFileSync(path, "");
+  const options = { input: { path }, output: { path } };
+  await run(NODE, ECHO, options);
+  expect(opened.size).toBe(0);
+
+  await run("solidora-no-such-program", [], options).catch(() => {});
+  expect(opened.size).toBe(0);
+
+  const missing = { path: join(path, "missing") };
+  await run(NODE, ECHO, { ...options, errorOutput: missing }).catch(() => {});
+  expect(opened.size).toBe(0);
+});
+
+it("writes all of a piece that a file only takes in several times", async () => {
+  const writeSync = ((descriptor: number, bytes: Uint8Array) =>
+    fs.writeSync(descriptor, bytes.subarray(0, 2))) as typeof fs.writeSync;
+  const { run } = withNode({
+    fs: { ...fs, writeSync },
+    process: { ...process, versions: { ...process.versions, deno: "1.43.0" } },
+  });
+  const path = join(createDirectory(), "out");
+  await run(NODE, script(`process.stdout.write("12345")`), { output: { path } });
+
+  expect(fs.readFileSync(path, "utf8")).toBe("12345");
+});
+
 it("reads the error of Deno 1 for a file that exists", async () => {
   const openSync = (): never => {
     throw new Error("EEXIST: file already exists, open 'a'");
@@ -246,6 +394,80 @@ describe("a running program", () => {
 
     expect(length).toBe(size);
   });
+
+  it("makes the program wait for a slow loop, until its end is waited for", async () => {
+    const { streamRun, started } = watchPrograms();
+    const running = streamRun(NODE, script(`process.stdout.write("a".repeat(1e6))`));
+    const loop = running.output[Symbol.asyncIterator]();
+    await loop.next();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const { stdout } = started[0];
+    expect(stdout?.isPaused()).toBe(true);
+
+    await running.waitForExit();
+    expect(stdout?.isPaused()).toBe(false);
+    await loop.return?.();
+  });
+
+  it("never makes a program wait whose output is collected", async () => {
+    const { run, started } = watchPrograms();
+    const running = run(NODE, script(`process.stdout.write("a".repeat(1e6))`));
+    const pause = vi.spyOn(
+      started[0].stdout as NonNullable<childProcess.ChildProcess["stdout"]>,
+      "pause",
+    );
+
+    expect((await running).output).toHaveLength(1e6);
+    expect(pause).not.toHaveBeenCalled();
+  });
+
+  it("isn't signalled once it ended", async () => {
+    const { streamRun, kills } = watchPrograms();
+    const running = streamRun(NODE, PRINT);
+    await running.waitForExit();
+    running.sendSignal("SIGTERM");
+    await running.dispose();
+
+    expect(kills).toEqual([]);
+  });
+
+  it("is asked to end once, and disposed of when it did", async () => {
+    const { streamRun, started, kills } = watchPrograms();
+    const controller = new AbortController();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => void vi.useRealTimers());
+    const running = streamRun("sleep", ["20"], { signal: controller.signal });
+    controller.abort();
+    await running.dispose();
+
+    expect(started[0].signalCode).toBe("SIGTERM");
+    expect(kills).toEqual(["SIGTERM"]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("is waited for with all the programs that hold its outputs, unless disposed of", async () => {
+    const { run } = watchPrograms({ kill: 5_000, release: 0 });
+
+    const { output } = await run("sh", ["-c", "(sleep 0.2; printf late) & printf now"]);
+
+    expect(output).toBe("nowlate");
+  });
+
+  it.each(["output", "errorOutput"] as const)(
+    "is released from the programs it started when only its %s isn't a file",
+    async (kept) => {
+      const file = { path: join(createDirectory(), "file") };
+      const running = watchPrograms({ kill: 5_000, release: 0 }).streamRun(
+        "sh",
+        ["-c", "sleep 2 & exit 3"],
+        kept === "output" ? { errorOutput: file } : { output: file },
+      );
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      await running.dispose();
+
+      expect(await running.waitForExit()).toEqual({ exitCode: 3 });
+    },
+  );
 
   it("isn't blocked by a loop that stopped, or an output nobody reads", async () => {
     const code = `process.stdout.write("a".repeat(1e6)); process.stderr.write("b".repeat(1e6))`;

@@ -71,16 +71,16 @@ export function readArgs(what: string, args: unknown): readonly string[] {
 }
 
 /**
- * Runs the function given to `method` on `options`, and returns what it returns.
+ * Runs the function given to `method` on `options`, which it must return.
  * @throws {TypeError} If `configure` is not a function, or `accepts` refuses what it returns.
  */
-export function configureWith<T extends object>(
+export function configureWith(
   method: string,
   configure: unknown,
-  options: T,
+  options: object,
   example: string,
   accepts: () => boolean = () => true,
-): T {
+): void {
   if (typeof configure !== "function") {
     throw new TypeError(`${method}() takes a function, e.g. ${example}`);
   }
@@ -89,5 +89,4 @@ export function configureWith<T extends object>(
       `${method}() needs its function to declare something and return the result, e.g. ${example}`,
     );
   }
-  return options;
 }

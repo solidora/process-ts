@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { createProcessProvider as createArranged } from "../src/deterministic.ts";
 import {
   createProcessProvider as createNative,
@@ -21,7 +21,7 @@ const PROGRAMS = {
   fail: `console.error("no such branch"); process.exitCode = 3`,
   echo: `process.stdin.pipe(process.stdout)`,
   cut: `process.stdout.write(Buffer.from([0x61, 0xc3])); setTimeout(() => process.stdout.write(Buffer.from([0xa9])), 50); setTimeout(() => process.stdout.write(Buffer.from([0xc3])), 100)`,
-  lines: `process.stdout.write("o"); setTimeout(() => process.stdout.write("ne\\n\\ntwo\\n"), 50)`,
+  lines: `process.stdout.write("o"); setTimeout(() => process.stdout.write("ne\\n\\ntwo\\ne"), 50); setTimeout(() => process.stdout.write("nd"), 100)`,
   serve: `process.stdout.write("ready"); setInterval(() => {}, 1000)`,
   reload: `process.on("SIGHUP", () => { process.stdout.write("reloaded"); process.exit(0) }); process.stdout.write("ready"); setInterval(() => {}, 1000)`,
 } as const;
@@ -62,7 +62,9 @@ const createArrangedPrograms = (): IPrograms => ({
           }),
         )
         .forProcess("lines", (lines) =>
-          lines.withFixedRun({ eventSequence: [{ output: "o" }, { output: "ne\n\ntwo\n" }] }),
+          lines.withFixedRun({
+            eventSequence: [{ output: "o" }, { output: "ne\n\ntwo\ne" }, { output: "nd" }],
+          }),
         )
         .forProcess("serve", (serve) =>
           serve.withFixedRun({ eventSequence: [{ output: "ready" }, { delay: { hours: 1 } }] }),
@@ -181,6 +183,21 @@ describe.each([
       );
     });
 
+    it("doesn't keep listening to its signal once it ended", async () => {
+      const { signal } = new AbortController();
+      const listeners = new Set<unknown>();
+      const add = vi.spyOn(signal, "addEventListener").mockImplementation((_type, listener) => {
+        listeners.add(listener);
+      });
+      vi.spyOn(signal, "removeEventListener").mockImplementation((type, listener) => {
+        if (type === "abort") listeners.delete(listener);
+      });
+      await run("greet", { signal });
+
+      expect(add).toHaveBeenCalledOnce();
+      expect(listeners.size).toBe(0);
+    });
+
     it("ends with the reason of its signal", async () => {
       const controller = new AbortController();
       const stream = new RecordingStream();
@@ -226,7 +243,7 @@ describe.each([
     it("gives lines that span several pieces", async () => {
       await using running = provider.streamRun(...call("lines"), { as: "lines" });
 
-      expect(await collect(running.output)).toEqual(["one", "", "two"]);
+      expect(await collect(running.output)).toEqual(["one", "", "two", "end"]);
     });
 
     it("waits for the end without its outputs being read, then still gives them", async () => {
@@ -266,6 +283,15 @@ describe.each([
 
       expect(pieces).toEqual(["ready"]);
       expect(await running.waitForExit()).toEqual({ exitCode: 143 });
+      await expect(collect(running.errorOutput)).rejects.toThrow("already disposed of");
+    });
+
+    it("forgets the outputs that nobody read, once it is disposed of", async () => {
+      const running = provider.streamRun(...call("greet"));
+      await running.waitForExit();
+      await running.dispose();
+
+      await expect(collect(running.output)).rejects.toThrow("already disposed of");
       await expect(collect(running.errorOutput)).rejects.toThrow("already disposed of");
     });
 
@@ -366,6 +392,7 @@ describe.each([
       'The option input must be one of { content }, { path }, { stream }, not "in.txt"',
       ["a", [], { input: "in.txt" }],
     ],
+    ["not null", ["a", [], { input: null }]],
     ["not none", ["a", [], { input: {} }]],
     ["not content and path", ["a", [], { input: { content: "a", path: "b" } }]],
     ["The input's content must be a string or", ["a", [], { input: { content: 1 } }]],

@@ -124,11 +124,8 @@ export function launch(
     return Object.freeze({ exitCode: exitCode as number });
   };
 
-  const finished = finish();
-  // Whoever waits for the end gets the error: not waiting for it is no reason to crash.
-  finished.catch(() => {});
   return {
-    finished,
+    finished: finish(),
     sendSignal: (sent) => program.sendSignal(sent),
     terminate: () => program.terminate(),
   };

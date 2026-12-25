@@ -85,8 +85,7 @@ function readOutput(name: string, output: unknown): OutputTarget | undefined {
 const destinationOf = (target: OutputTarget): unknown =>
   "stream" in target ? target.stream : target.path;
 
-const whenExistsOf = (target: OutputTarget): unknown =>
-  "stream" in target ? undefined : target.whenExists;
+const whenExistsOf = (target: OutputTarget): unknown => (target as Partial<IPathTarget>).whenExists;
 
 /** `errorOutput`, which is `output` itself if both have the same destination. */
 function mergeTargets(
