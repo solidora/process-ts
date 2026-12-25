@@ -1,0 +1,37 @@
+name: Release Please
+
+# npm trusted publishing checks this file's name: keep it, even though the release runs in the
+# shared ts-release workflow.
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      paths:
+        description: >-
+          JSON array of package paths to publish, e.g. ["packages/core"]. Use this to rescue an
+          already-tagged release whose automation failed partway (release-please won't re-flag a
+          release it already created, so a plain push won't retrigger the publish jobs).
+        required: true
+        type: string
+
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: "[shared] Release"
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      id-token: write
+    uses: solidora/_workflows/.github/workflows/ts-release.yml@main
+    with:
+      paths: ${{ inputs.paths }}
+    secrets: inherit

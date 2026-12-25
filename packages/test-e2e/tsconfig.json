@@ -1,0 +1,7 @@
+{
+  "extends": "../../tsconfig.packages.json",
+  "compilerOptions": {
+    "lib": ["es2023", "esnext.disposable"]
+  },
+  "include": ["src/**/*.ts"]
+}

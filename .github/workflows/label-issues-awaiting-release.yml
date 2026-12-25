@@ -1,0 +1,19 @@
+name: Label issues awaiting release
+
+# Keeps a fixed issue open, labelled awaiting-release, until release-please releases its fix;
+# release-please.yml closes it then. Needs "Auto-close issues with merged linked pull requests"
+# turned off in the repository settings, or GitHub closes the issue at merge.
+on:
+  pull_request:
+    types: [closed]
+  push:
+    branches: [main]
+
+jobs:
+  label:
+    name: "[shared] Label issues awaiting release"
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+    uses: solidora/_workflows/.github/workflows/label-issues-awaiting-release.yml@main

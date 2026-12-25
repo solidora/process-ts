@@ -1,0 +1,20 @@
+{
+  "$schema": "./node_modules/fallow/schema.json",
+  "ignoreDependencies": ["@solidora/core"],
+  "health": {
+    "maxCrap": 6,
+    "thresholdOverrides": [
+      {
+        "files": ["packages/*/test/**", "packages/test-e2e/**", "**/*.test.ts"],
+        "reason": "Tests files or packages are not covered by tests, thus affecting CRAP score",
+        "maxCrap": 1000
+      },
+      {
+        "files": ["scripts/*.ts"],
+        "reason": "Chore scripts files are not covered by tests, thus affecting CRAP score",
+        "maxCrap": 1000
+      }
+    ]
+  },
+  "publicPackages": ["@solidora/process"]
+}

@@ -1,0 +1,10 @@
+{
+  "workspace": ["./packages/core"],
+  "compilerOptions": {
+    "lib": ["deno.ns", "dom", "esnext"]
+  },
+  "minimumDependencyAge": {
+    "age": "P1D",
+    "exclude": ["jsr:@solidora/core"]
+  }
+}
