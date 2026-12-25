@@ -1,0 +1,40 @@
+# To get started with Dependabot version updates, you'll need to specify which
+# package ecosystems to update and where the package manifests are located.
+# Please see the documentation for all configuration options:
+# https://docs.github.com/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file
+
+version: 2
+updates:
+  - package-ecosystem: "bun"
+    # The online playground is outside the workspace: it installs the published packages itself.
+    # Dependabot skips a listed directory that doesn't exist.
+    directories:
+      - "/"
+      - "/playground"
+    versioning-strategy: "increase-if-necessary"
+    schedule:
+      interval: "weekly"
+    # Our own releases need no waiting period, and get one pull request together.
+    cooldown:
+      exclude:
+        - "@solidora/*"
+    groups:
+      solidora:
+        patterns:
+          - "@solidora/*"
+    # Explicit, so Dependabot doesn't guess the style from the history (a short one makes it
+    # write "build(deps): Bump", which commitlint rejects).
+    commit-message:
+      prefix: "chore"
+      prefix-development: "chore"
+      include: "scope"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    # Explicit, so Dependabot doesn't guess the style from the history (a short one makes it
+    # write "build(deps): Bump", which commitlint rejects).
+    commit-message:
+      prefix: "chore"
+      include: "scope"
