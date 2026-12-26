@@ -7,12 +7,14 @@ import {
 import type { IProcessDuration } from "./arranged-types.ts";
 import { encode } from "./content.ts";
 import { errorReasons, type ProcessErrorReason } from "./errors.ts";
-import type { ProcessSignal } from "./types.ts";
+import type { HandleableSignal } from "./current-types.ts";
 import {
+  assertExitCode,
   assertObject,
   assertOneOf,
   configureWith,
   describe,
+  HANDLEABLE_SIGNALS,
   readArgs,
   readOnlyKey,
 } from "./validation.ts";
@@ -21,7 +23,7 @@ import {
 export type RunEvent =
   | { readonly kind: "input"; readonly bytes: Uint8Array }
   | { readonly kind: "output" | "errorOutput"; readonly bytes: Uint8Array }
-  | { readonly kind: "signal"; readonly signal: ProcessSignal }
+  | { readonly kind: "signal"; readonly signal: HandleableSignal }
   | { readonly kind: "delay"; readonly delay: IProcessDuration };
 
 /** How a run goes: what it receives first, then what happens. */
@@ -50,7 +52,6 @@ export type RunPicker = (args: readonly string[]) => readonly IRun[];
 
 const EVENT_KEYS = ["input", "output", "errorOutput", "signal", "delay"] as const;
 const WHOLE_KEYS = ["input", "output", "errorOutput"] as const;
-const AWAITED_SIGNALS = ["SIGTERM", "SIGINT", "SIGHUP", "SIGUSR1", "SIGUSR2"] as const;
 
 /** Copied: changing the array given afterwards changes nothing. */
 const copy = (what: string, content: unknown): Uint8Array => encode(what, content).slice();
@@ -59,7 +60,7 @@ function readEvent(event: unknown): RunEvent {
   const kind = readOnlyKey("An event of the eventSequence", event, EVENT_KEYS);
   const { [kind]: value } = event as Record<typeof kind, unknown>;
   if (kind === "signal") {
-    assertOneOf("An event's signal", value, AWAITED_SIGNALS);
+    assertOneOf("An event's signal", value, HANDLEABLE_SIGNALS);
     return { kind, signal: value };
   }
   if (kind === "delay") {
@@ -93,16 +94,17 @@ function readWhole(run: Readonly<Record<string, unknown>>): IRunScenario {
   return { receivesAll: true, input, events };
 }
 
+const readScenario = (run: Readonly<Record<string, unknown>>): IRunScenario =>
+  run.eventSequence === undefined ? readWhole(run) : readEvents(run);
+
 function readRun(run: unknown): IRun {
   assertObject("A run", run);
   const { args, exitCode = 0, ...others } = run as Record<string, unknown>;
-  if (!Number.isInteger(exitCode) || (exitCode as number) < 0) {
-    throw new TypeError(`A run's exitCode must be a whole number, not ${describe(exitCode)}`);
-  }
+  assertExitCode("A run's exitCode", exitCode);
   return {
     args: args === undefined ? undefined : readArgs("A run's args", args),
-    exitCode: exitCode as number,
-    ...(others.eventSequence === undefined ? readWhole(others) : readEvents(others)),
+    exitCode,
+    ...readScenario(others),
   };
 }
 
@@ -141,6 +143,47 @@ class RunsOptions {
   }
 }
 
+/** What our own program receives in its run, checked and copied. */
+export interface ICurrentRun {
+  readonly args: readonly string[];
+  readonly events: readonly RunEvent[];
+}
+
+function readCurrentRun(run: unknown): ICurrentRun {
+  assertObject("The run of the current program", run);
+  const produced = ["output", "errorOutput", "exitCode"].find((key) => key in run);
+  if (produced !== undefined) {
+    throw new TypeError(
+      `The run of the current program can't have ${produced}: the code under test gives it`,
+    );
+  }
+  const { args = [], ...others } = run as Record<string, unknown>;
+  const { input, events } = readScenario(others);
+  return {
+    args: readArgs("A run's args", args),
+    events: input === undefined ? events : [{ kind: "input", bytes: input }],
+  };
+}
+
+/** What `forCurrentProcess()` gives to its function. */
+class CurrentRunOptions {
+  run: ICurrentRun | undefined;
+
+  withFixedRun(run: unknown): this {
+    if (this.run !== undefined) throw new TypeError("The current program has only one run");
+    this.run = readCurrentRun(run);
+    return this;
+  }
+}
+
+/** Reads what `configure`, given to `forCurrentProcess()`, declares. */
+export function readCurrentPlan(configure: unknown): ICurrentRun {
+  const options = new CurrentRunOptions();
+  const example = '(current) => current.withFixedRun({ input: "yes" })';
+  configureWith("forCurrentProcess", configure, options, example, () => options.run !== undefined);
+  return options.run as ICurrentRun;
+}
+
 /** Reads what `configure`, given to `forProcess()`, declares. */
 export function readPlan(configure: unknown): ProgramPlan {
   const options = new RunsOptions();
@@ -149,11 +192,15 @@ export function readPlan(configure: unknown): ProgramPlan {
   return options.plan as ProgramPlan;
 }
 
+/** Whether a run has a `delay`. */
+export const hasDelayEvent = ({ events }: { readonly events: readonly RunEvent[] }): boolean =>
+  events.some(({ kind }) => kind === "delay");
+
 /** Whether a run of `plan` has a `delay`. */
 export const hasDelay = (plan: ProgramPlan): boolean => {
   if (plan.kind === "failure") return false;
   const runs = plan.kind === "fixed" ? plan.runs : plan.runs.values;
-  return runs.some(({ events }) => events.some(({ kind }) => kind === "delay"));
+  return runs.some(hasDelayEvent);
 };
 
 const matches = (run: IRun, args: readonly string[]): boolean =>

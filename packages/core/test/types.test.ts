@@ -2,6 +2,7 @@ import { expectTypeOf, test } from "vite-plus/test";
 import {
   createProcessProvider as createDeterministic,
   type IArrangedProcessOptions,
+  type IArrangedProcessProvider,
   type IArrangedRunsOptions,
   type IProcessFilesystem,
   type IProcessTimeSource,
@@ -15,6 +16,7 @@ import {
   type IProcessRunner,
   type IProcessRunOptions,
   type IProcessStreamRunner,
+  type ISignalSubscription,
   type IWritableStream,
 } from "../src/index.ts";
 
@@ -28,13 +30,14 @@ declare const writable: IWritableStream;
 declare const filesystem: IProcessFilesystem;
 declare const time: IProcessTimeSource;
 
-test("both modes give the same provider", () => {
+test("both modes give a provider", () => {
   expectTypeOf(() => createNative().asNative().create()).returns.toEqualTypeOf<IProcessProvider>();
   expectTypeOf(() =>
     createDeterministic()
       .asArranged((arrange) => arrange)
       .create(),
-  ).returns.toEqualTypeOf<IProcessProvider>();
+  ).returns.toEqualTypeOf<IArrangedProcessProvider>();
+  expectTypeOf<IArrangedProcessProvider>().toExtend<IProcessProvider>();
   expectTypeOf<IProcessProvider>().toExtend<IProcessRunner & IProcessStreamRunner>();
 });
 
@@ -191,4 +194,62 @@ test("a delay needs a time source", () => {
     // @ts-expect-error a delay and an output
     expectTypeOf<TimedProcessEvent>({ delay: { seconds: 1 }, output: "a" });
   }).toBeFunction();
+});
+
+declare const arranged: IArrangedProcessProvider;
+
+test("the current process gives the format it is asked", () => {
+  const { input } = {} as IProcessProvider["current"];
+  expectTypeOf(() => input.read()).returns.toEqualTypeOf<Promise<string>>();
+  expectTypeOf(() => input.read({ as: "bytes" })).returns.toEqualTypeOf<Promise<Uint8Array>>();
+  expectTypeOf(() => input.streamRead()).returns.toEqualTypeOf<IDisposableStream<string>>();
+  expectTypeOf(() => input.streamRead({ as: "bytes" })).returns.toEqualTypeOf<
+    IDisposableStream<Uint8Array>
+  >();
+  expectTypeOf(() => arranged.current.output.read()).returns.toEqualTypeOf<Promise<string>>();
+  expectTypeOf(() => process.current.output.streamWrite()).returns.toEqualTypeOf<IWritableStream>();
+  // @ts-expect-error a whole content has no lines
+  expectTypeOf(() => input.read({ as: "lines" })).toBeFunction();
+  // @ts-expect-error only a test can read what was printed
+  expectTypeOf(() => process.current.output.read()).toBeFunction();
+});
+
+test("only some signals can be handled", () => {
+  const { exit, onSignal, sendSignal, waitForSignal } = {} as IProcessProvider["current"];
+  expectTypeOf(() => sendSignal("SIGKILL")).toBeFunction();
+  expectTypeOf(() =>
+    onSignal(["SIGINT", "SIGTERM"], (signal) => {
+      expectTypeOf(signal).toEqualTypeOf<"SIGINT" | "SIGTERM">();
+    }),
+  ).returns.toEqualTypeOf<ISignalSubscription>();
+  expectTypeOf(() => waitForSignal("SIGHUP")).returns.toEqualTypeOf<Promise<"SIGHUP">>();
+  expectTypeOf(() => exit(1)).returns.toBeNever();
+  // @ts-expect-error no program can handle it
+  expectTypeOf(() => onSignal("SIGKILL", () => {})).toBeFunction();
+  // @ts-expect-error no program can handle it
+  expectTypeOf(() => waitForSignal(["SIGKILL"])).toBeFunction();
+});
+
+test("what the current process receives is declared, not what it does", () => {
+  expectTypeOf((arrange: IArrangedProcessOptions) => {
+    arrange.forCurrentProcess((current) => current.withFixedRun({ args: ["a"], input: "b" }));
+    arrange.forCurrentProcess((current) =>
+      current.withFixedRun({ eventSequence: [{ input: "b" }, { signal: "SIGINT" }] }),
+    );
+    // @ts-expect-error nothing is declared
+    arrange.forCurrentProcess((current) => current);
+    // @ts-expect-error the code under test gives it
+    arrange.forCurrentProcess((current) => current.withFixedRun({ exitCode: 1 }));
+    // @ts-expect-error an event instead
+    arrange.forCurrentProcess((current) => current.withFixedRun({ input: "", eventSequence: [] }));
+    // @ts-expect-error it is running: it can't fail to start
+    arrange.forCurrentProcess((current) => current.withFailure("other"));
+    const delayed = { eventSequence: [{ delay: { seconds: 1 } }] };
+    // @ts-expect-error it needs a time source
+    arrange.forCurrentProcess((current) => current.withFixedRun(delayed));
+    return arrange
+      .withTimeSource(time)
+      .forCurrentProcess((current) => current.withFixedRun(delayed))
+      .forProcess("git", (git) => git.withFixedRun({}));
+  }).returns.toEqualTypeOf<IArrangedProcessOptions<TimedProcessEvent>>();
 });

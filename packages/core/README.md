@@ -8,7 +8,7 @@
   <a href="https://solidora.github.io"><img alt="Solidora" src="https://solidora.github.io/solidora-mark.svg" height="128"></a>
 </p>
 
-`@solidora/process` makes running programs an injectable dependency. Code that needs `git` or `sort` receives a provider instead of importing `node:child_process`. The system's programs in production. In tests, only the programs you declare: what they print, how they end, and what they wait for.
+`@solidora/process` makes running programs an injectable dependency. Code that needs `git` or `sort` receives a provider instead of importing `node:child_process`. The system's programs in production. In tests, only the programs you declare: what they print, how they end, and what they wait for. The program your code runs in is there too, as `current`: its arguments, input, outputs, signals and exit.
 
 ESM and CommonJS, tree-shakable, for Node, Deno and Bun. The deterministic provider also runs in browsers and Workers.
 
@@ -124,6 +124,63 @@ await process.run("npm", ["test"], { signal: AbortSignal.timeout(60_000) });
 
 Once the signal is aborted, the program is terminated as `dispose()` does, and the call throws the signal's reason as is.
 
+## The current program
+
+`current` is the program that your code runs in, seen from the inside: what a started program receives and prints, your code reads and writes here.
+
+```ts
+import type { IProcessProvider } from "@solidora/process";
+
+async function greet({ current }: IProcessProvider): Promise<void> {
+  const greeting = current.args[0] ?? "hello";
+  let count = 0;
+  for await (const name of current.input.streamRead({ as: "lines" })) {
+    await current.output.write(`${greeting} ${name}\n`);
+    count++;
+  }
+  if (count > 0) return;
+  await current.errorOutput.write("no name given\n");
+  current.exit(1);
+}
+```
+
+- `args` are the arguments after the runtime and the script.
+- `input.read({ as })` reads everything that is left, as `"text"` (default) or `"bytes"`. `input.streamRead({ as })` reads piece by piece, also as `"lines"`. Each read goes on where the previous one stopped.
+- `output` and `errorOutput` have `write(content)`, and `streamWrite()` for a stream, e.g. to show what a started program prints: `{ output: { stream: current.output.streamWrite() } }`.
+- `onSignal(signals, handler)` calls `handler` with each signal received, until its result is disposed of. `waitForSignal(signals)` waits for one and gives it. A signal handled has no other effect: Ctrl+C no longer ends the program.
+- `sendSignal(signal)` sends a signal to the program itself.
+- `exit(exitCode)` ends the program, with 0 by default. It doesn't wait for what is still being printed: await the last `write()` before.
+
+For instance, a program that passes on the signals it receives to the server it started:
+
+```ts
+async function serve({ current, streamRun }: IProcessProvider): Promise<void> {
+  const server = streamRun("node", ["server.js"], {
+    output: { stream: current.output.streamWrite() },
+  });
+  using _forwarding = current.onSignal(["SIGINT", "SIGTERM"], (signal) => {
+    server.sendSignal(signal);
+  });
+  const { exitCode } = await server.waitForExit();
+  current.exit(exitCode);
+}
+```
+
+> [!WARNING]
+> Don't call `current.exit()` inside a `try`, a `catch` or a `finally`. In production nothing runs after it. In tests it can only stop your code by throwing, so a `catch` would receive it and a `finally` would run. Choose the exit code there, and exit after:
+
+```ts
+let exitCode = 0;
+try {
+  await deploy();
+} catch {
+  exitCode = 1;
+}
+current.exit(exitCode);
+```
+
+On Deno and Bun, a program that stops reading its input before the end only ends once that input is closed: call `exit()` to end it at once.
+
 ## Errors
 
 A program that can't be started throws a `ProcessError`, the same in every mode: from `run`, or from `waitForExit` and the loops of `streamRun`.
@@ -216,6 +273,46 @@ arrange.withFilesystemSource(filesystem);
 ```
 
 Without it, a call with a `path` throws.
+
+### The current program in tests
+
+`forCurrentProcess` declares the arguments and the input of the program that your code runs in. The test calls the code, then reads what it printed and how it ended:
+
+```ts
+import { createProcessProvider, ProcessExitInterruption } from "@solidora/process/deterministic";
+
+const process = createProcessProvider()
+  .asArranged((arrange) =>
+    arrange.forCurrentProcess((current) =>
+      current.withFixedRun({ args: ["hi"], input: "ana\nbob\n" }),
+    ),
+  )
+  .create();
+await greet(process);
+expect(await process.current.output.read()).toBe("hi ana\nhi bob\n");
+```
+
+- `output.read()` and `errorOutput.read()` give everything printed so far.
+- `exit()` throws a `ProcessExitInterruption`, which has the `exitCode`, and the program is then over: using the provider again throws the same one. `waitForExit()` gives the `exitCode` too.
+- Without `forCurrentProcess`, using `current` throws.
+
+```ts
+const process = createProcessProvider()
+  .asArranged((arrange) => arrange.forCurrentProcess((current) => current.withFixedRun({})))
+  .create();
+await expect(greet(process)).rejects.toBeInstanceOf(ProcessExitInterruption);
+expect(await process.current.waitForExit()).toEqual({ exitCode: 1 });
+```
+
+An `eventSequence` tells the order here too, seen from your code: `input` is what it can read next, `signal` is sent to it, and `output` or `errorOutput` wait until exactly this is printed.
+
+```ts
+current.withFixedRun({
+  eventSequence: [{ output: "ready\n" }, { signal: "SIGTERM" }, { output: "bye\n" }],
+});
+```
+
+An `input` or a `signal` waits until the code reads or handles it, and the whole input ends after the last event. As in production, handle a signal before printing that the program is ready: it could come at once.
 
 ## Compatibility
 
