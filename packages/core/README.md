@@ -1,5 +1,6 @@
 # @solidora/process
 
+[![Open in StackBlitz](https://developer.stackblitz.com/img/open_in_stackblitz_small.svg)](https://stackblitz.com/github/solidora/process-ts/tree/main/playground)
 [![npm](https://img.shields.io/npm/v/@solidora%2Fprocess.svg?cacheSeconds=43200)](https://npmx.dev/package/@solidora/process)
 [![jsr](https://img.shields.io/jsr/v/@solidora/process?cacheSeconds=43200)](https://jsr.io/@solidora/process)
 [![license](https://img.shields.io/npm/l/@solidora/process?cacheSeconds=43200)](https://github.com/solidora/process-ts/blob/main/LICENSE)

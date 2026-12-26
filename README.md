@@ -1,5 +1,6 @@
 # @solidora/process
 
+[![Open in StackBlitz](https://developer.stackblitz.com/img/open_in_stackblitz_small.svg)](https://stackblitz.com/github/solidora/process-ts/tree/main/playground)
 [![CodSpeed](https://img.shields.io/endpoint?url=https://codspeed.io/badge.json)](https://app.codspeed.io/solidora/process-ts?utm_source=badge)
 
 ## Solid processes. Own run. Better tests.
