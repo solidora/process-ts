@@ -1,5 +1,18 @@
 import type { ProcessSignal } from "./types.ts";
 
+/** The numbers of the signals on Linux: the first ones are the same everywhere. */
+const SIGNAL_NUMBERS: Readonly<Record<ProcessSignal, number>> = {
+  SIGHUP: 1,
+  SIGINT: 2,
+  SIGKILL: 9,
+  SIGTERM: 15,
+  SIGUSR1: 10,
+  SIGUSR2: 12,
+};
+
+/** The exit code of a program that `signal` ended. */
+export const exitCodeOf = (signal: ProcessSignal): number => 128 + SIGNAL_NUMBERS[signal];
+
 const remove = (signals: ProcessSignal[], signal: ProcessSignal): boolean => {
   const index = signals.indexOf(signal);
   if (index === -1) return false;

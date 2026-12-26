@@ -3,20 +3,23 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
+import { createCurrentProcess } from "../src/current-process.ts";
 import { createProcessProvider } from "../src/index.ts";
+import { NativeCurrentHost } from "../src/native-current-host.ts";
 import { type IEndDelays, NativeHost } from "../src/native-host.ts";
-import type { INodeModules } from "../src/node-modules.ts";
+import type { ICurrentNodeModules, INodeModules } from "../src/node-modules.ts";
 import { createProvider } from "../src/process-provider.ts";
 import { createNativeProcessProvider } from "../src/system-builder.ts";
 import { collect, createDirectory, FailingStream, NODE, script } from "./helpers.ts";
 
-const node: INodeModules = { childProcess, fs, os, process };
+const node: INodeModules & ICurrentNodeModules = { childProcess, fs, os, process };
+const current = createCurrentProcess(new NativeCurrentHost(node), {});
 const provider = createProcessProvider().asNative().create();
 const { run, streamRun } = provider;
 
 /** The provider with some of its Node modules replaced. */
 const withNode = (modules: Partial<INodeModules>) =>
-  createNativeProcessProvider({ ...node, ...modules })
+  createNativeProcessProvider({ ...node, ...modules } as typeof node)
     .asNative()
     .create();
 
@@ -39,7 +42,7 @@ function watchPrograms(delays?: IEndDelays) {
     return child;
   });
   const watched = { ...node, childProcess: { spawn: spawn as never } };
-  return { ...createProvider(new NativeHost(watched, delays)), spawn, started, kills };
+  return { ...createProvider(new NativeHost(watched, delays), current), spawn, started, kills };
 }
 
 /** Files, with how many of them are open. */
@@ -265,7 +268,7 @@ describe("the start of a program", () => {
   });
 
   it("can't be built where there is no node:child_process", () => {
-    const browser = createNativeProcessProvider({ ...node, childProcess: {} } as INodeModules);
+    const browser = createNativeProcessProvider({ ...node, childProcess: {} } as typeof node);
 
     expect(() => browser.asNative().create()).toThrow(TypeError);
     expect(() => browser.asNative().create()).toThrow("needs node:child_process");
@@ -537,7 +540,7 @@ describe("a running program", () => {
   });
 
   it("is forced to end when it ignores SIGTERM", async () => {
-    const { streamRun } = createProvider(new NativeHost(node, { kill: 50, release: 0 }));
+    const { streamRun } = createProvider(new NativeHost(node, { kill: 50, release: 0 }), current);
     const running = streamRun(
       NODE,
       script(
