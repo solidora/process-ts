@@ -1,5 +1,12 @@
 import { describe, test } from "vite-plus/test";
-import { createProcessProvider, type IProcessProvider } from "../src/deterministic.ts";
+import {
+  createCurrentProcessProvider,
+  createProcessProvider,
+  createProcessRunnerProvider,
+  type IArrangedCurrentProcessProvider,
+  type IProcessProvider,
+  type IProcessRunnerProvider,
+} from "../src/deterministic.ts";
 
 // Arranged only: starting a real program, the system's own work would dominate the measurement.
 
@@ -11,8 +18,8 @@ const BATCH = 100;
 
 const TEXT = "The quick brown fox jumps over the lazy dog.\n".repeat(20_000);
 
-const create = (): IProcessProvider =>
-  createProcessProvider()
+const createRunner = (): IProcessRunnerProvider =>
+  createProcessRunnerProvider()
     .asArranged((arrange) => {
       for (let index = 0; index < BATCH; index++) {
         arrange.forProcess(`program-${index}`, (program) => program.withFixedRun({}));
@@ -28,12 +35,22 @@ const create = (): IProcessProvider =>
     })
     .create();
 
+const createProgram = (): IProcessProvider =>
+  createProcessProvider("git", ["status"])
+    .asArranged((arrange) => arrange.withFixedRun({ output: "clean" }))
+    .create();
+
+const createCurrent = (input: string): IArrangedCurrentProcessProvider =>
+  createCurrentProcessProvider()
+    .asArranged((arrange) => arrange.withFixedRun({ args: ["--fast"], input }))
+    .create();
+
 const repeat = async (run: () => Promise<unknown>): Promise<void> => {
   for (let index = 0; index < BATCH; index++) await run();
 };
 
 describe("arranged provider", () => {
-  const { run, streamRun } = create();
+  const { run, streamRun } = createRunner();
 
   test("small programs", async ({ bench }) => {
     await bench.compare(
@@ -42,7 +59,7 @@ describe("arranged provider", () => {
         repeat(() => run("ask", [], { input: { content: "bob" } }))),
       bench("follow a program", async () =>
         repeat(async () => {
-          await using running = streamRun("git", ["status"]);
+          await using running = await streamRun("git", ["status"]);
           for await (const _ of running.output);
         })),
     );
@@ -53,7 +70,7 @@ describe("arranged provider", () => {
       bench("send and collect a large text", async () =>
         run("cat", [], { input: { content: TEXT } })),
       bench("stream the lines of a large output", async () => {
-        await using running = streamRun("cat", [], { as: "lines", input: { content: TEXT } });
+        await using running = await streamRun("cat", [], { as: "lines", input: { content: TEXT } });
         let count = 0;
         for await (const line of running.output) count += line.length;
         return count;
@@ -62,6 +79,60 @@ describe("arranged provider", () => {
   });
 
   test("create", async ({ bench }) => {
-    await bench("create a provider with 100 programs", () => create()).run();
+    await bench("create a provider with 100 programs", () => createRunner()).run();
+  });
+});
+
+describe("arranged provider of one program", () => {
+  const { run, streamRun } = createProgram();
+
+  test("one configured program", async ({ bench }) => {
+    await bench.compare(
+      bench("run the program", async () => repeat(() => run())),
+      bench("follow the program", async () =>
+        repeat(async () => {
+          await using running = await streamRun();
+          for await (const _ of running.output);
+        })),
+    );
+  });
+
+  test("create one program", async ({ bench }) => {
+    await bench("create 100 providers of one program", () => {
+      for (let index = 0; index < BATCH; index++) createProgram();
+    }).run();
+  });
+});
+
+// Its input can be read once: each iteration creates its own providers.
+describe("arranged provider of the current program", () => {
+  test("our own program", async ({ bench }) => {
+    await bench.compare(
+      bench("read and print", async () =>
+        repeat(async () => {
+          const { input, output } = createCurrent("bob");
+          await output.write(await input.read());
+        })),
+      bench("handle a signal", async () =>
+        repeat(async () => {
+          const current = createCurrent("");
+          const waiting = current.waitForSignal("SIGHUP");
+          current.sendSignal("SIGHUP");
+          await waiting;
+        })),
+      bench("read the lines of a large input", async () => {
+        let count = 0;
+        for await (const line of createCurrent(TEXT).input.streamRead({ as: "lines" })) {
+          count += line.length;
+        }
+        return count;
+      }),
+    );
+  });
+
+  test("create the current program", async ({ bench }) => {
+    await bench("create 100 providers of the current program", () => {
+      for (let index = 0; index < BATCH; index++) createCurrent("bob");
+    }).run();
   });
 });

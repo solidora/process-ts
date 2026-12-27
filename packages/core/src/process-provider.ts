@@ -1,12 +1,17 @@
-import { readCall } from "./call.ts";
+import { type ICommand, readCall, readCallOptions } from "./call.ts";
 import { readAs } from "./content.ts";
-import type { ICurrentProcess } from "./current-types.ts";
 import type { IProcessHost } from "./host.ts";
 import { launch } from "./launch.ts";
 import { OutputQueue } from "./output-queue.ts";
 import { Collector } from "./sinks.ts";
 import { disposable } from "./streams.ts";
-import type { IProcessExit, IProcessProvider, IRunningProcess, ProcessSignal } from "./types.ts";
+import type {
+  IProcessExit,
+  IProcessProvider,
+  IProcessRunnerProvider,
+  IRunningProcess,
+  ProcessSignal,
+} from "./types.ts";
 import { assertOneOf, FORMATS, SIGNALS, STREAM_FORMATS } from "./validation.ts";
 
 /** The outputs of `T` that `call` doesn't send elsewhere. */
@@ -41,12 +46,12 @@ async function run(
   });
 }
 
-function streamRun(
+async function streamRun(
   host: IProcessHost,
   program: unknown,
   args: unknown,
   options: unknown,
-): IRunningProcess {
+): Promise<IRunningProcess> {
   const call = readCall(program, args, options, STREAM_FORMATS);
   const output = new OutputQueue("The output");
   const errorOutput = new OutputQueue("The error output");
@@ -63,6 +68,9 @@ function streamRun(
         throw error;
       }),
   );
+
+  // Rejects with why it couldn't be started.
+  if (!(await launched.started)) await finished;
 
   const waitForEnd = (): Promise<IProcessExit> => {
     output.removeLimit();
@@ -92,17 +100,25 @@ function streamRun(
   });
 }
 
-/** The provider that runs programs on `host`, itself in `current`. */
-export function createProvider<TCurrent extends ICurrentProcess>(
-  host: IProcessHost,
-  current: TCurrent,
-): IProcessProvider & { readonly current: TCurrent } {
+/** The provider that runs any program on `host`. */
+export const createRunnerProvider = (host: IProcessHost): IProcessRunnerProvider =>
   // What the options say decides the exact type of what each gives: only the signatures tell it.
-  return Object.freeze({
+  Object.freeze({
     run: (program: string, args: readonly string[] = [], options: object = {}) =>
       run(host, program, args, options),
     streamRun: (program: string, args: readonly string[] = [], options: object = {}) =>
       streamRun(host, program, args, options),
-    current,
-  }) as unknown as IProcessProvider & { readonly current: TCurrent };
+  }) as unknown as IProcessRunnerProvider;
+
+/** The provider that runs only `command` on `host`. */
+export function createProvider(host: IProcessHost, command: ICommand): IProcessProvider {
+  const { program, args, configuration } = command;
+  return Object.freeze({
+    program,
+    args,
+    run: async (options?: unknown) =>
+      run(host, program, args, { ...readCallOptions(options), ...configuration }),
+    streamRun: async (options?: unknown) =>
+      streamRun(host, program, args, { ...readCallOptions(options), ...configuration }),
+  }) as unknown as IProcessProvider;
 }

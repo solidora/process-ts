@@ -10,7 +10,12 @@ import {
   readArgs,
   readOnlyKey,
 } from "./validation.ts";
-import type { IProcessOptions, ProcessFormat, ProcessStreamFormat } from "./types.ts";
+import type {
+  IProcessOptions,
+  ProcessConfiguration,
+  ProcessFormat,
+  ProcessStreamFormat,
+} from "./types.ts";
 
 /** Where an output goes, when the options say it. */
 export type OutputTarget = IPathTarget | { readonly stream: IWritableStream };
@@ -123,6 +128,58 @@ function readSignal(signal: unknown): AbortSignal | undefined {
   return signal as AbortSignal | undefined;
 }
 
+/** Where a program runs, and its variables, checked and copied. */
+type CheckedConfiguration = Pick<ICall<unknown>, "currentDirectory" | "environmentVariables">;
+
+function readConfiguration(options: ProcessConfiguration): CheckedConfiguration {
+  const { currentDirectory, environmentVariables } = options;
+  if (currentDirectory !== undefined) assertName("The option currentDirectory", currentDirectory);
+  return { currentDirectory, environmentVariables: readVariables(environmentVariables) };
+}
+
+/** One program and its arguments, checked and copied. */
+export interface ICommand {
+  readonly program: string;
+  readonly args: readonly string[];
+  readonly configuration: CheckedConfiguration;
+}
+
+/**
+ * Checks what `createProcessProvider` was given.
+ * @throws {TypeError} If any of it is invalid.
+ */
+export function readCommand(
+  program: unknown,
+  args: unknown = [],
+  configuration: unknown = {},
+): ICommand {
+  assertName("The program", program);
+  assertObject("The configuration", configuration);
+  return {
+    program,
+    args: readArgs("The arguments", args),
+    configuration: readConfiguration(configuration as ProcessConfiguration),
+  };
+}
+
+const GIVEN_ONCE = ["currentDirectory", "environmentVariables"] as const;
+
+/**
+ * Checks that the options of a call don't change the command.
+ * @throws {TypeError} If they do.
+ */
+export function readCallOptions(options: unknown = {}): object {
+  assertObject("The options", options);
+  if (Array.isArray(options)) {
+    throw new TypeError("The arguments are given to createProcessProvider(), not to each call");
+  }
+  const changed = GIVEN_ONCE.find((key) => key in options);
+  if (changed !== undefined) {
+    throw new TypeError(`The ${changed} is given to createProcessProvider(), not to each call`);
+  }
+  return options;
+}
+
 /**
  * Checks what `run` or `streamRun` was given.
  * @throws {TypeError} If any of it is invalid.
@@ -135,13 +192,8 @@ export function readCall<TFormat extends ProcessFormat | ProcessStreamFormat>(
 ): ICall<TFormat> {
   assertName("The program", program);
   assertObject("The options", options);
-  const {
-    as = "text",
-    currentDirectory,
-    ...others
-  } = options as IProcessOptions & { as?: unknown };
+  const { as = "text", ...others } = options as IProcessOptions & { as?: unknown };
   assertOneOf("The option as", as, formats);
-  if (currentDirectory !== undefined) assertName("The option currentDirectory", currentDirectory);
   const output = readOutput("output", others.output);
   return {
     program,
@@ -149,8 +201,7 @@ export function readCall<TFormat extends ProcessFormat | ProcessStreamFormat>(
     input: readInput(others.input),
     output,
     errorOutput: mergeTargets(output, readOutput("errorOutput", others.errorOutput)),
-    currentDirectory,
-    environmentVariables: readVariables(others.environmentVariables),
+    ...readConfiguration(others),
     signal: readSignal(others.signal),
     as,
   };

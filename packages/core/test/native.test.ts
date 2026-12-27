@@ -3,23 +3,24 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
-import { createCurrentProcess } from "../src/current-process.ts";
-import { createProcessProvider } from "../src/index.ts";
-import { NativeCurrentHost } from "../src/native-current-host.ts";
+import { createProcessProvider, createProcessRunnerProvider } from "../src/index.ts";
 import { type IEndDelays, NativeHost } from "../src/native-host.ts";
 import type { ICurrentNodeModules, INodeModules } from "../src/node-modules.ts";
-import { createProvider } from "../src/process-provider.ts";
-import { createNativeProcessProvider } from "../src/system-builder.ts";
+import {
+  createNativeCurrentProvider,
+  createNativeProcessProvider,
+  createNativeRunnerProvider,
+} from "../src/native-builder.ts";
+import { createRunnerProvider } from "../src/process-provider.ts";
 import { collect, createDirectory, FailingStream, NODE, script } from "./helpers.ts";
 
 const node: INodeModules & ICurrentNodeModules = { childProcess, fs, os, process };
-const current = createCurrentProcess(new NativeCurrentHost(node), {});
-const provider = createProcessProvider().asNative().create();
+const provider = createProcessRunnerProvider().asNative().create();
 const { run, streamRun } = provider;
 
 /** The provider with some of its Node modules replaced. */
 const withNode = (modules: Partial<INodeModules>) =>
-  createNativeProcessProvider({ ...node, ...modules } as typeof node)
+  createNativeRunnerProvider({ ...node, ...modules } as typeof node)
     .asNative()
     .create();
 
@@ -42,7 +43,7 @@ function watchPrograms(delays?: IEndDelays) {
     return child;
   });
   const watched = { ...node, childProcess: { spawn: spawn as never } };
-  return { ...createProvider(new NativeHost(watched, delays), current), spawn, started, kills };
+  return { ...createRunnerProvider(new NativeHost(watched, delays)), spawn, started, kills };
 }
 
 /** Files, with how many of them are open. */
@@ -150,9 +151,10 @@ describe("the start of a program", () => {
 
   it("never signals the current program in the place of one that can't start", async () => {
     const { streamRun, kills } = watchPrograms();
-    const running = streamRun("solidora-no-such-program");
-    running.sendSignal("SIGHUP");
-    await running.dispose();
+    const controller = new AbortController();
+    const starting = streamRun("solidora-no-such-program", [], { signal: controller.signal });
+    controller.abort(new Error("too slow"));
+    await expect(starting).rejects.toThrow("too slow");
 
     // Without a pid, Node would signal its own group.
     expect(kills).toEqual([]);
@@ -217,13 +219,10 @@ describe("the start of a program", () => {
     expect(typeof (stdio as unknown[])[1]).toBe(given);
   });
 
-  it("throws it from the loops and waitForExit of streamRun", async () => {
-    const running = streamRun("solidora-no-such-program", [], { input: { content: "a" } });
-    running.sendSignal("SIGTERM");
+  it("throws it from streamRun, which waits for the start", async () => {
+    const starting = streamRun("solidora-no-such-program", [], { input: { content: "a" } });
 
-    await expect(collect(running.output)).rejects.toMatchObject({ reason: "programNotFound" });
-    await expect(running.waitForExit()).rejects.toMatchObject({ reason: "programNotFound" });
-    await running.dispose();
+    await expect(starting).rejects.toMatchObject({ reason: "programNotFound" });
   });
 
   it("tells a missing current directory from a missing program", async () => {
@@ -268,10 +267,17 @@ describe("the start of a program", () => {
   });
 
   it("can't be built where there is no node:child_process", () => {
-    const browser = createNativeProcessProvider({ ...node, childProcess: {} } as typeof node);
+    const browser = { ...node, childProcess: {} } as typeof node;
+    const builders = [
+      createNativeProcessProvider(browser, { program: "a", args: [], configuration: {} as never }),
+      createNativeRunnerProvider(browser),
+      createNativeCurrentProvider(browser),
+    ];
 
-    expect(() => browser.asNative().create()).toThrow(TypeError);
-    expect(() => browser.asNative().create()).toThrow("needs node:child_process");
+    for (const builder of builders) {
+      expect(() => builder.asNative().create()).toThrow(TypeError);
+      expect(() => builder.asNative().create()).toThrow("needs node:child_process");
+    }
   });
 });
 
@@ -386,7 +392,7 @@ it("reads the error of Deno 1 for a file that exists", async () => {
 describe("a running program", () => {
   it("waits while a loop is slower than it, but loses nothing", async () => {
     const size = 1_000_000;
-    const running = streamRun(NODE, script(`process.stdout.write("a".repeat(${size}))`), {
+    const running = await streamRun(NODE, script(`process.stdout.write("a".repeat(${size}))`), {
       as: "bytes",
     });
     let length = 0;
@@ -400,7 +406,7 @@ describe("a running program", () => {
 
   it("makes the program wait for a slow loop, until its end is waited for", async () => {
     const { streamRun, started } = watchPrograms();
-    const running = streamRun(NODE, script(`process.stdout.write("a".repeat(1e6))`));
+    const running = await streamRun(NODE, script(`process.stdout.write("a".repeat(1e6))`));
     const loop = running.output[Symbol.asyncIterator]();
     await loop.next();
     await new Promise((resolve) => setTimeout(resolve, 100));
@@ -426,7 +432,7 @@ describe("a running program", () => {
 
   it("isn't signalled once it ended", async () => {
     const { streamRun, kills } = watchPrograms();
-    const running = streamRun(NODE, PRINT);
+    const running = await streamRun(NODE, PRINT);
     await running.waitForExit();
     running.sendSignal("SIGTERM");
     await running.dispose();
@@ -439,7 +445,7 @@ describe("a running program", () => {
     const controller = new AbortController();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     onTestFinished(() => void vi.useRealTimers());
-    const running = streamRun("sleep", ["20"], { signal: controller.signal });
+    const running = await streamRun("sleep", ["20"], { signal: controller.signal });
     controller.abort();
     await running.dispose();
 
@@ -460,7 +466,7 @@ describe("a running program", () => {
     "is released from the programs it started when only its %s isn't a file",
     async (kept) => {
       const file = { path: join(createDirectory(), "file") };
-      const running = watchPrograms({ kill: 5_000, release: 0 }).streamRun(
+      const running = await watchPrograms({ kill: 5_000, release: 0 }).streamRun(
         "sh",
         ["-c", "sleep 2 & exit 3"],
         kept === "output" ? { errorOutput: file } : { output: file },
@@ -474,7 +480,7 @@ describe("a running program", () => {
 
   it("isn't blocked by a loop that stopped, or an output nobody reads", async () => {
     const code = `process.stdout.write("a".repeat(1e6)); process.stderr.write("b".repeat(1e6))`;
-    const running = streamRun(NODE, script(code));
+    const running = await streamRun(NODE, script(code));
     for await (const _ of running.output) break;
 
     expect(await running.waitForExit()).toEqual({ exitCode: 0 });
@@ -482,7 +488,7 @@ describe("a running program", () => {
   });
 
   it("isn't blocked by a slow loop once its end is waited for", async () => {
-    const running = streamRun(NODE, script(`process.stdout.write("a".repeat(1e6))`));
+    const running = await streamRun(NODE, script(`process.stdout.write("a".repeat(1e6))`));
     const loop = running.output[Symbol.asyncIterator]();
     await loop.next();
 
@@ -540,8 +546,8 @@ describe("a running program", () => {
   });
 
   it("is forced to end when it ignores SIGTERM", async () => {
-    const { streamRun } = createProvider(new NativeHost(node, { kill: 50, release: 0 }), current);
-    const running = streamRun(
+    const { streamRun } = createRunnerProvider(new NativeHost(node, { kill: 50, release: 0 }));
+    const running = await streamRun(
       NODE,
       script(
         `process.on("SIGTERM", () => {}); process.stdout.write("ready"); setInterval(() => {}, 1000)`,
@@ -568,8 +574,8 @@ describe("a running program", () => {
     const child = `require("child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 20000)"], { stdio: "inherit" })`;
     const before = `const child = ${child}; process.stdout.write(String(child.pid))`;
     const [ends, stays] = [
-      streamRun(NODE, script(`${before}; child.unref()`)),
-      streamRun(NODE, script(before)),
+      await streamRun(NODE, script(`${before}; child.unref()`)),
+      await streamRun(NODE, script(before)),
     ];
     for (const running of [ends, stays]) {
       const pids: number[] = [];
@@ -584,5 +590,33 @@ describe("a running program", () => {
       expect(isAlive(pids[0])).toBe(true);
       process.kill(pids[0]);
     }
+  });
+});
+
+describe("one program already configured", () => {
+  it("has its current directory and its environment variables", async () => {
+    const directory = createDirectory();
+    const environmentVariables = { ADDED: "yes" };
+    const code = "process.stdout.write(process.cwd() + ' ' + process.env.ADDED)";
+    const builder = createProcessProvider(NODE, script(code), {
+      currentDirectory: directory,
+      environmentVariables,
+    });
+    environmentVariables.ADDED = "changed";
+
+    const { output } = await builder.asNative().create().run();
+
+    expect(output).toBe(`${fs.realpathSync(directory)} yes`);
+  });
+
+  it.each<[string, unknown]>([
+    ["The configuration must be an object, not null", null],
+    ["The option currentDirectory must be", { currentDirectory: "" }],
+    ["The environment variable A must be a string, not 1", { environmentVariables: { A: 1 } }],
+  ])("throws a TypeError: %s", (message, configuration) => {
+    const declare = (): unknown => createProcessProvider("a", [], configuration as object);
+
+    expect(declare).toThrow(TypeError);
+    expect(declare).toThrow(message);
   });
 });

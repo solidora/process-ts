@@ -1,19 +1,27 @@
 import { expectTypeOf, test } from "vite-plus/test";
 import {
-  createProcessProvider as createDeterministic,
+  createCurrentProcessProvider as createArrangedCurrent,
+  createProcessProvider as createArrangedProcess,
+  createProcessRunnerProvider as createDeterministic,
+  type IArrangedCurrentProcessOptions,
+  type IArrangedCurrentProcessProvider,
   type IArrangedProcessOptions,
-  type IArrangedProcessProvider,
+  type IArrangedProcessRunnerOptions,
   type IArrangedRunsOptions,
   type IProcessFilesystem,
   type IProcessTimeSource,
   type TimedProcessEvent,
 } from "../src/deterministic.ts";
 import {
-  createProcessProvider as createNative,
+  createCurrentProcessProvider,
+  createProcessProvider,
+  createProcessRunnerProvider as createNative,
+  type ICurrentProcessProvider,
   type IDisposableStream,
   type IProcessExit,
   type IProcessProvider,
   type IProcessRunner,
+  type IProcessRunnerProvider,
   type IProcessRunOptions,
   type IProcessStreamRunner,
   type ISignalSubscription,
@@ -23,7 +31,9 @@ import {
 // These tests run in the type checker (`vp check`): each @ts-expect-error must stay an error.
 // The calls sit in functions never called, so they never run.
 
-declare const process: IProcessProvider;
+declare const process: IProcessRunnerProvider;
+declare const server: IProcessProvider;
+declare const current: ICurrentProcessProvider;
 declare const loose: IProcessRunOptions;
 declare const pieces: IDisposableStream<Uint8Array>;
 declare const writable: IWritableStream;
@@ -31,14 +41,94 @@ declare const filesystem: IProcessFilesystem;
 declare const time: IProcessTimeSource;
 
 test("both modes give a provider", () => {
-  expectTypeOf(() => createNative().asNative().create()).returns.toEqualTypeOf<IProcessProvider>();
+  expectTypeOf(() =>
+    createNative().asNative().create(),
+  ).returns.toEqualTypeOf<IProcessRunnerProvider>();
   expectTypeOf(() =>
     createDeterministic()
       .asArranged((arrange) => arrange)
       .create(),
-  ).returns.toEqualTypeOf<IArrangedProcessProvider>();
-  expectTypeOf<IArrangedProcessProvider>().toExtend<IProcessProvider>();
-  expectTypeOf<IProcessProvider>().toExtend<IProcessRunner & IProcessStreamRunner>();
+  ).returns.toEqualTypeOf<IProcessRunnerProvider>();
+  expectTypeOf<IProcessRunnerProvider>().toExtend<IProcessRunner & IProcessStreamRunner>();
+
+  expectTypeOf(() =>
+    createProcessProvider("node", ["server.js"], { currentDirectory: "/" }).asNative().create(),
+  ).returns.toEqualTypeOf<IProcessProvider>();
+  expectTypeOf(() =>
+    createArrangedProcess("fakeServer")
+      .asArranged((arrange) => arrange.withFixedRun({}))
+      .create(),
+  ).returns.toEqualTypeOf<IProcessProvider>();
+
+  expectTypeOf(() =>
+    createCurrentProcessProvider().asNative().create(),
+  ).returns.toEqualTypeOf<ICurrentProcessProvider>();
+  expectTypeOf(() =>
+    createArrangedCurrent()
+      .asArranged((arrange) => arrange.withFixedRun({}))
+      .create(),
+  ).returns.toEqualTypeOf<IArrangedCurrentProcessProvider>();
+  expectTypeOf<IArrangedCurrentProcessProvider>().toExtend<ICurrentProcessProvider>();
+});
+
+test("one program is not a runner, and its calls can't change it", () => {
+  // @ts-expect-error a runner needs a program
+  expectTypeOf(() => createProcessProvider()).toBeFunction();
+  // @ts-expect-error a runner has no program of its own
+  expectTypeOf(() => createNative("git")).toBeFunction();
+  // @ts-expect-error in tests, no program is really configured
+  expectTypeOf(() => createArrangedProcess("a", [], { currentDirectory: "/" })).toBeFunction();
+  expectTypeOf<IProcessProvider>().not.toExtend<IProcessRunnerProvider>();
+  expectTypeOf<IProcessRunnerProvider>().not.toExtend<IProcessProvider>();
+  expectTypeOf<IProcessProvider["program"]>().toEqualTypeOf<string>();
+  expectTypeOf<IProcessProvider["args"]>().toEqualTypeOf<readonly string[]>();
+  expectTypeOf(async () => {
+    const { output } = await server.run({ errorOutput: { path: "log" }, as: "bytes" });
+    expectTypeOf(output).toEqualTypeOf<Uint8Array>();
+    await using lines = await server.streamRun({ as: "lines" });
+    expectTypeOf(lines.output).toEqualTypeOf<IDisposableStream<string>>();
+    // @ts-expect-error the arguments are already known
+    await server.run(["--port", "80"]);
+    // @ts-expect-error the arguments are already known
+    await server.streamRun(["--port", "80"]);
+    // @ts-expect-error the current directory is already known
+    await server.run({ currentDirectory: "/" });
+    // @ts-expect-error the environment variables are already known
+    await server.streamRun({ environmentVariables: { A: "1" } });
+    // @ts-expect-error a result has nothing to dispose of
+    const result: AsyncDisposable = await server.run();
+    // @ts-expect-error it isn't started yet
+    const starting: AsyncDisposable = server.streamRun();
+    return [result, starting];
+  }).toBeFunction();
+});
+
+test("what one arranged program does needs no name nor arguments", () => {
+  const asArranged = (configure: (arrange: IArrangedProcessOptions) => object): unknown =>
+    configure;
+  const process = createArrangedProcess("a");
+
+  expectTypeOf(() => {
+    process.asArranged((arrange) => arrange.withFixedRun({ input: "a", output: "b" }));
+    process.asArranged((arrange) => arrange.withRunSequence([{ exitCode: 1 }, {}]));
+    process.asArranged((arrange) => arrange.withFailure("programNotFound"));
+    process.asArranged((arrange) =>
+      arrange
+        .withTimeSource(time)
+        .withFilesystemSource(filesystem)
+        .withFixedRun({ eventSequence: [{ delay: { seconds: 1 } }, { output: "a" }] }),
+    );
+    // @ts-expect-error nothing declared
+    process.asArranged((arrange) => arrange);
+    // @ts-expect-error nothing declared, only a source
+    process.asArranged((arrange) => arrange.withTimeSource(time));
+    // @ts-expect-error the arguments are already known
+    asArranged((arrange) => arrange.withFixedRun({ args: ["a"] }));
+    // @ts-expect-error no time source
+    asArranged((arrange) => arrange.withFixedRun({ eventSequence: [{ delay: { seconds: 1 } }] }));
+    // @ts-expect-error fixed runs, then a sequence
+    asArranged((arrange) => arrange.withFixedRun({}).withRunSequence([]));
+  }).toBeFunction();
 });
 
 test("run gives what the options don't send elsewhere", () => {
@@ -68,13 +158,13 @@ test("run gives what the options don't send elsewhere", () => {
 
 test("streamRun gives the streams that the options don't replace", () => {
   expectTypeOf(async () => {
-    const lines = process.streamRun("x", [], { as: "lines", input: { path: "in.txt" } });
+    const lines = await process.streamRun("x", [], { as: "lines", input: { path: "in.txt" } });
     expectTypeOf(lines.output).toEqualTypeOf<IDisposableStream<string>>();
     expectTypeOf(lines.waitForExit).returns.resolves.toEqualTypeOf<IProcessExit>();
     // @ts-expect-error the input is only an option
     expectTypeOf(lines.input);
 
-    const bytes = process.streamRun("x", [], { as: "bytes", output: { path: "o" } });
+    const bytes = await process.streamRun("x", [], { as: "bytes", output: { path: "o" } });
     expectTypeOf(bytes.errorOutput).toEqualTypeOf<IDisposableStream<Uint8Array>>();
     // @ts-expect-error sent to the file
     expectTypeOf(bytes.output);
@@ -107,7 +197,7 @@ test("each option takes exactly one form", () => {
     // @ts-expect-error two forms, through a variable
     await process.run("x", [], both);
     // @ts-expect-error two forms
-    process.streamRun("x", [], { input: { content: "abc", stream: pieces } });
+    await process.streamRun("x", [], { input: { content: "abc", stream: pieces } });
     // @ts-expect-error no form
     await process.run("x", [], { input: {} });
     // @ts-expect-error a typo
@@ -120,10 +210,10 @@ test("each option takes exactly one form", () => {
 test("an arranged program does exactly one kind of thing", () => {
   const arrange = (_configure: (git: IArrangedRunsOptions) => object): void => {};
   const { asArranged } = {
-    asArranged: (configure: (arrange: IArrangedProcessOptions) => object) => configure,
+    asArranged: (configure: (arrange: IArrangedProcessRunnerOptions) => object) => configure,
   };
   const git = (
-    configure: Parameters<IArrangedProcessOptions["forProcess"]>[1],
+    configure: Parameters<IArrangedProcessRunnerOptions["forProcess"]>[1],
   ): ReturnType<typeof asArranged> => asArranged((options) => options.forProcess("git", configure));
 
   expectTypeOf(() => {
@@ -196,26 +286,26 @@ test("a delay needs a time source", () => {
   }).toBeFunction();
 });
 
-declare const arranged: IArrangedProcessProvider;
+declare const arranged: IArrangedCurrentProcessProvider;
 
 test("the current process gives the format it is asked", () => {
-  const { input } = {} as IProcessProvider["current"];
+  const { input } = {} as ICurrentProcessProvider;
   expectTypeOf(() => input.read()).returns.toEqualTypeOf<Promise<string>>();
   expectTypeOf(() => input.read({ as: "bytes" })).returns.toEqualTypeOf<Promise<Uint8Array>>();
   expectTypeOf(() => input.streamRead()).returns.toEqualTypeOf<IDisposableStream<string>>();
   expectTypeOf(() => input.streamRead({ as: "bytes" })).returns.toEqualTypeOf<
     IDisposableStream<Uint8Array>
   >();
-  expectTypeOf(() => arranged.current.output.read()).returns.toEqualTypeOf<Promise<string>>();
-  expectTypeOf(() => process.current.output.streamWrite()).returns.toEqualTypeOf<IWritableStream>();
+  expectTypeOf(() => arranged.output.read()).returns.toEqualTypeOf<Promise<string>>();
+  expectTypeOf(() => current.output.streamWrite()).returns.toEqualTypeOf<IWritableStream>();
   // @ts-expect-error a whole content has no lines
   expectTypeOf(() => input.read({ as: "lines" })).toBeFunction();
   // @ts-expect-error only a test can read what was printed
-  expectTypeOf(() => process.current.output.read()).toBeFunction();
+  expectTypeOf(() => current.output.read()).toBeFunction();
 });
 
 test("only some signals can be handled", () => {
-  const { exit, onSignal, sendSignal, waitForSignal } = {} as IProcessProvider["current"];
+  const { exit, onSignal, sendSignal, waitForSignal } = {} as ICurrentProcessProvider;
   expectTypeOf(() => sendSignal("SIGKILL")).toBeFunction();
   expectTypeOf(() =>
     onSignal(["SIGINT", "SIGTERM"], (signal) => {
@@ -231,25 +321,26 @@ test("only some signals can be handled", () => {
 });
 
 test("what the current process receives is declared, not what it does", () => {
-  expectTypeOf((arrange: IArrangedProcessOptions) => {
-    arrange.forCurrentProcess((current) => current.withFixedRun({ args: ["a"], input: "b" }));
-    arrange.forCurrentProcess((current) =>
-      current.withFixedRun({ eventSequence: [{ input: "b" }, { signal: "SIGINT" }] }),
+  const own = createArrangedCurrent();
+  const loosely = (configure: (arrange: IArrangedCurrentProcessOptions) => object): unknown =>
+    configure;
+  const delayed = { eventSequence: [{ delay: { seconds: 1 } }] };
+
+  expectTypeOf(() => {
+    own.asArranged((arrange) => arrange.withFixedRun({ args: ["a"], input: "b" }));
+    own.asArranged((arrange) =>
+      arrange.withFixedRun({ eventSequence: [{ input: "b" }, { signal: "SIGINT" }] }),
     );
+    own.asArranged((arrange) => arrange.withTimeSource(time).withFixedRun(delayed));
     // @ts-expect-error nothing is declared
-    arrange.forCurrentProcess((current) => current);
+    own.asArranged((arrange) => arrange);
     // @ts-expect-error the code under test gives it
-    arrange.forCurrentProcess((current) => current.withFixedRun({ exitCode: 1 }));
+    loosely((arrange) => arrange.withFixedRun({ exitCode: 1 }));
     // @ts-expect-error an event instead
-    arrange.forCurrentProcess((current) => current.withFixedRun({ input: "", eventSequence: [] }));
+    loosely((arrange) => arrange.withFixedRun({ input: "", eventSequence: [] }));
     // @ts-expect-error it is running: it can't fail to start
-    arrange.forCurrentProcess((current) => current.withFailure("other"));
-    const delayed = { eventSequence: [{ delay: { seconds: 1 } }] };
+    loosely((arrange) => arrange.withFailure("other"));
     // @ts-expect-error it needs a time source
-    arrange.forCurrentProcess((current) => current.withFixedRun(delayed));
-    return arrange
-      .withTimeSource(time)
-      .forCurrentProcess((current) => current.withFixedRun(delayed))
-      .forProcess("git", (git) => git.withFixedRun({}));
-  }).returns.toEqualTypeOf<IArrangedProcessOptions<TimedProcessEvent>>();
+    loosely((arrange) => arrange.withFixedRun(delayed));
+  }).toBeFunction();
 });

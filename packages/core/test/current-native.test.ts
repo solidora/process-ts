@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { createCurrentProcess } from "../src/current-process.ts";
+import { createCurrentProcessProvider } from "../src/index.ts";
 import { NativeCurrentHost } from "../src/native-current-host.ts";
 import type { ICurrentNodeModules } from "../src/node-modules.ts";
 import { collect, createDirectory, settle } from "./helpers.ts";
@@ -33,6 +34,12 @@ afterEach(() => {
 });
 
 describe("our own native program", () => {
+  it("is the one that runs", () => {
+    const { args } = createCurrentProcessProvider().asNative().create();
+
+    expect(args).toEqual(process.argv.slice(2));
+  });
+
   it("gives its arguments, without the runtime and the script", () => {
     const { current } = createCurrent();
     expect(current.args).toEqual(["--fast", "a b"]);

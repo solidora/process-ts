@@ -1,4 +1,3 @@
-import type { ICurrentProcess } from "./current-types.ts";
 import type { IAsyncDisposable, IDisposableStream, IWritableStream, OneOf } from "./streams.ts";
 
 /** What a program reads or prints. Text is UTF-8. */
@@ -151,7 +150,7 @@ export type ProcessRunResult<TOptions = unknown> = IProcessExit &
 /** Runs programs. */
 export interface IProcessRunner {
   /**
-   * Runs a program and waits for its end: `await process.run("git", ["status"])`. It runs without a
+   * Runs a program and waits for its end: `await runner.run("git", ["status"])`. It runs without a
    * shell, so its arguments reach it exactly as given. Any exit code is a result, not an error.
    * @throws {ProcessError} If the program can't be started.
    */
@@ -175,7 +174,6 @@ export interface IRunningProcess extends IAsyncDisposable {
    * Waits for the program to end by itself, and for what it printed to be in the paths and streams
    * of the options. It doesn't wait for `output` and `errorOutput` to be read. Every call gives the
    * same answer. Any exit code is a result, not an error.
-   * @throws {ProcessError} If the program can't be started.
    */
   readonly waitForExit: () => Promise<IProcessExit>;
   /**
@@ -210,19 +208,69 @@ export type RunningProcess<TOptions = unknown> = IRunningProcess &
 /** Runs programs piece by piece. */
 export interface IProcessStreamRunner {
   /**
-   * Starts a program at once, to follow it while it runs:
-   * `await using build = process.streamRun("npm", ["run", "build"])`. If it can't be started,
-   * `waitForExit` and the loops on its outputs throw a `ProcessError`, not `streamRun` itself.
+   * Starts a program, to follow it while it runs:
+   * `const build = await runner.streamRun("npm", ["run", "build"])`. Waits for its start only:
+   * `waitForExit` waits for its end.
+   * @throws {ProcessError} If the program can't be started.
    */
   readonly streamRun: <const TOptions extends IProcessStreamRunOptions = Record<never, never>>(
     program: string,
     args?: readonly string[],
     options?: Exactly<TOptions, IProcessStreamRunOptions>,
-  ) => RunningProcess<TOptions>;
+  ) => Promise<RunningProcess<TOptions>>;
 }
 
-/** Runs programs: the same operations in every mode. */
-export interface IProcessProvider extends IProcessRunner, IProcessStreamRunner {
-  /** Our own program: what it reads, prints and receives, and its end. */
-  readonly current: ICurrentProcess;
+/** Runs any program, with any arguments: the same operations in every mode. */
+export interface IProcessRunnerProvider extends IProcessRunner, IProcessStreamRunner {}
+
+/**
+ * What surrounds a program: where it runs, and its environment variables. Whoever creates an
+ * `IProcessProvider` chooses it, with the program and its arguments.
+ */
+export type ProcessConfiguration = Pick<
+  IProcessOptions,
+  "currentDirectory" | "environmentVariables"
+>;
+
+/**
+ * What each call of an `IProcessProvider` can still choose. An array has none of these options, so
+ * TypeScript would accept one without `length`: the arguments are already known.
+ */
+export type ProcessCallOptions<TOptions extends IProcessOptions> = Omit<
+  TOptions,
+  keyof ProcessConfiguration
+> & {
+  /** Refuses an array. */
+  readonly length?: never;
+};
+
+/**
+ * One program with its arguments, already configured: the code that receives it only runs it. The
+ * same operations in every mode.
+ */
+export interface IProcessProvider {
+  /** The name or the path that it was created with, e.g. for a message. */
+  readonly program: string;
+  /** The arguments that it was created with, e.g. for a message. */
+  readonly args: readonly string[];
+  /**
+   * Runs the program and waits for its end: `await formatter.run()`. Any exit code is a result, not
+   * an error.
+   * @throws {ProcessError} If the program can't be started.
+   */
+  readonly run: <
+    const TOptions extends ProcessCallOptions<IProcessRunOptions> = Record<never, never>,
+  >(
+    options?: Exactly<TOptions, ProcessCallOptions<IProcessRunOptions>>,
+  ) => Promise<ProcessRunResult<TOptions>>;
+  /**
+   * Starts the program, to follow it while it runs: `await using running = await server.streamRun()`.
+   * Waits for its start only: `waitForExit` waits for its end.
+   * @throws {ProcessError} If the program can't be started.
+   */
+  readonly streamRun: <
+    const TOptions extends ProcessCallOptions<IProcessStreamRunOptions> = Record<never, never>,
+  >(
+    options?: Exactly<TOptions, ProcessCallOptions<IProcessStreamRunOptions>>,
+  ) => Promise<RunningProcess<TOptions>>;
 }

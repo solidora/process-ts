@@ -12,7 +12,7 @@ import { StreamSink } from "./sinks.ts";
 import type { IProcessExit } from "./types.ts";
 
 /** A call under way. */
-export interface ILaunched extends Pick<IStartedProgram, "sendSignal" | "terminate"> {
+export interface ILaunched extends Pick<IStartedProgram, "started" | "sendSignal" | "terminate"> {
   /**
    * How the program ended, once its streams are disposed of. Rejects with the first thing that
    * went wrong: the start, a stream of the caller, or an abort.
@@ -125,6 +125,7 @@ export function launch(
   };
 
   return {
+    started: program.started,
     finished: finish(),
     sendSignal: (sent) => program.sendSignal(sent),
     terminate: () => program.terminate(),

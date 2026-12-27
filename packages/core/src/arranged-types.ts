@@ -2,12 +2,12 @@ import type { ISequenceOptions } from "@solidora/core";
 import type { ProcessErrorReason } from "./errors.ts";
 import type {
   HandleableSignal,
-  ICurrentProcess,
+  ICurrentProcessProvider,
   ICurrentProcessOutput,
   IReadOptions,
 } from "./current-types.ts";
 import type { IDisposableStream, IWritableStream, OneOf } from "./streams.ts";
-import type { IProcessExit, IProcessProvider, ProcessContent, ProcessFormats } from "./types.ts";
+import type { IProcessExit, ProcessContent, ProcessFormats } from "./types.ts";
 
 /** A duration, as `@solidora/time` takes them: its parts add up. */
 export interface IProcessDuration {
@@ -99,10 +99,15 @@ export interface ISequencedArrangedRun<TEvent = ProcessEvent> extends IArrangedR
 /** One run of a program: what it expects to receive, and what it gives back. */
 export type ArrangedRun<TEvent = ProcessEvent> = IWholeArrangedRun | ISequencedArrangedRun<TEvent>;
 
+/** One run of a program whose arguments are already known: the same, without `args`. */
+export type ProcessRun<TEvent = ProcessEvent> =
+  | (Omit<IWholeArrangedRun, "args"> & { readonly args?: never })
+  | (Omit<ISequencedArrangedRun<TEvent>, "args"> & { readonly args?: never });
+
 declare const runsState: unique symbol;
 
 /** What a program does: fixed runs, a sequence of runs, or a failure. Never two of them. */
-export interface IArrangedRunsOptions<TEvent = ProcessEvent> {
+export interface IArrangedRunsOptions<TRun = ArrangedRun> {
   /** Type-only mark: a program with nothing declared doesn't compile. */
   readonly [runsState]?: "none";
   /**
@@ -110,16 +115,13 @@ export interface IArrangedRunsOptions<TEvent = ProcessEvent> {
    * times: a run with `args` comes before one without, then the last declared wins.
    * @throws {TypeError} If `run` is invalid.
    */
-  withFixedRun(run: ArrangedRun<TEvent>): IFixedArrangedRunsOptions<TEvent>;
+  withFixedRun(run: TRun): IFixedArrangedRunsOptions<TRun>;
   /**
    * One run per call, in order. A call with other `args` or another `input` throws.
    * @throws {TypeError} If a run or an option is invalid.
    * @throws {RangeError} If `runs` is empty and `whenExhausted` is `"cycle"` or `"repeatLast"`.
    */
-  withRunSequence(
-    runs: readonly ArrangedRun<TEvent>[],
-    options?: ISequenceOptions,
-  ): IDeclaredArrangedRunsOptions;
+  withRunSequence(runs: readonly TRun[], options?: ISequenceOptions): IDeclaredArrangedRunsOptions;
   /**
    * The program can't be started: every call throws a `ProcessError` with this reason.
    * @throws {TypeError} If `reason` is not one of a `ProcessError`.
@@ -135,10 +137,10 @@ export interface IDeclaredArrangedRunsOptions {
 
 /** What a program does is declared: only more fixed runs can be added. */
 export interface IFixedArrangedRunsOptions<
-  TEvent = ProcessEvent,
+  TRun = ArrangedRun,
 > extends IDeclaredArrangedRunsOptions {
   /** Adds a fixed run, for other `args` or another `input`. */
-  withFixedRun(run: ArrangedRun<TEvent>): IFixedArrangedRunsOptions<TEvent>;
+  withFixedRun(run: TRun): IFixedArrangedRunsOptions<TRun>;
 }
 
 /** What all runs of our own program have in common. */
@@ -198,8 +200,11 @@ export interface IArrangedCurrentProcessOutput extends ICurrentProcessOutput {
   ) => Promise<ProcessFormats[TFormat]>;
 }
 
-/** Our own program in a test, which can read what the code did. */
-export interface IArrangedCurrentProcess extends ICurrentProcess {
+/**
+ * Our own program in a test, which can read what the code did. After its end, the code can do
+ * nothing more with it: everything throws the `ProcessExitInterruption` again.
+ */
+export interface IArrangedCurrentProcessProvider extends ICurrentProcessProvider {
   /** Where it prints. */
   readonly output: IArrangedCurrentProcessOutput;
   /** Where it prints errors and warnings. */
@@ -209,15 +214,6 @@ export interface IArrangedCurrentProcess extends ICurrentProcess {
    * the program. Every call gives the same answer.
    */
   readonly waitForExit: () => Promise<IProcessExit>;
-}
-
-/** Runs the programs that a test declares, and is itself in the one it declares. */
-export interface IArrangedProcessProvider extends IProcessProvider {
-  /**
-   * Our own program. Using it throws if `forCurrentProcess()` wasn't called. After its end, the code
-   * can do nothing more with the provider: everything throws the `ProcessExitInterruption` again.
-   */
-  readonly current: IArrangedCurrentProcess;
 }
 
 /** What a `path` needs in tests, such as an arranged provider of `@solidora/filesystem`. */
@@ -249,8 +245,26 @@ export interface IProcessTimeSource {
   };
 }
 
-/** `asArranged()`'s options. With a time source, `TEvent` includes delays. */
-export interface IArrangedProcessOptions<TEvent = ProcessEvent> {
+/** What one program does, for `createProcessProvider()`. With a time source, `TEvent` includes delays. */
+export interface IArrangedProcessOptions<TEvent = ProcessEvent> extends IArrangedRunsOptions<
+  ProcessRun<TEvent>
+> {
+  /**
+   * Where every `path` is read and written. Without it, a call with a `path` throws. To be called
+   * before the runs. The last call wins.
+   * @throws {TypeError} If `filesystem` has no `file.streamRead` and `file.streamWrite`.
+   */
+  withFilesystemSource(filesystem: IProcessFilesystem): IArrangedProcessOptions<TEvent>;
+  /**
+   * What makes every `delay` pass: the test moves its clock. To be called before the runs that use
+   * a `delay`, which don't compile otherwise. The last call wins.
+   * @throws {TypeError} If `time` has no `scheduler.timers.wait`.
+   */
+  withTimeSource(time: IProcessTimeSource): IArrangedProcessOptions<TimedProcessEvent>;
+}
+
+/** What several programs do, for `createProcessRunnerProvider()`. */
+export interface IArrangedProcessRunnerOptions<TEvent = ProcessEvent> {
   /**
    * Declares what one program does, e.g.
    * `forProcess("git", (git) => git.withFixedRun({ output: "clean" }))`. Running a program that
@@ -260,28 +274,30 @@ export interface IArrangedProcessOptions<TEvent = ProcessEvent> {
    */
   forProcess(
     program: string,
-    configure: (runs: IArrangedRunsOptions<TEvent>) => IDeclaredArrangedRunsOptions,
-  ): IArrangedProcessOptions<TEvent>;
-  /**
-   * Declares what our own program receives, e.g.
-   * `forCurrentProcess((current) => current.withFixedRun({ input: "yes" }))`. Without it, using
-   * `current` throws.
-   * @throws {TypeError} If it was already called, or `configure` is not a function declaring what
-   * the program receives.
-   */
-  forCurrentProcess(
-    configure: (current: ICurrentRunOptions<TEvent>) => IDeclaredCurrentRunOptions,
-  ): IArrangedProcessOptions<TEvent>;
+    configure: (runs: IArrangedRunsOptions<ArrangedRun<TEvent>>) => IDeclaredArrangedRunsOptions,
+  ): IArrangedProcessRunnerOptions<TEvent>;
   /**
    * Where every `path` is read and written. Without it, a call with a `path` throws. The last call
    * wins.
    * @throws {TypeError} If `filesystem` has no `file.streamRead` and `file.streamWrite`.
    */
-  withFilesystemSource(filesystem: IProcessFilesystem): IArrangedProcessOptions<TEvent>;
+  withFilesystemSource(filesystem: IProcessFilesystem): IArrangedProcessRunnerOptions<TEvent>;
   /**
    * What makes every `delay` pass: the test moves its clock. To be called before the
-   * `forProcess()` and `forCurrentProcess()` that use a `delay`, which don't compile otherwise. The last call wins.
+   * `forProcess()` that use a `delay`, which don't compile otherwise. The last call wins.
    * @throws {TypeError} If `time` has no `scheduler.timers.wait`.
    */
-  withTimeSource(time: IProcessTimeSource): IArrangedProcessOptions<TimedProcessEvent>;
+  withTimeSource(time: IProcessTimeSource): IArrangedProcessRunnerOptions<TimedProcessEvent>;
+}
+
+/** What our own program receives, for `createCurrentProcessProvider()`. */
+export interface IArrangedCurrentProcessOptions<
+  TEvent = ProcessEvent,
+> extends ICurrentRunOptions<TEvent> {
+  /**
+   * What makes every `delay` pass: the test moves its clock. To be called before the run, which
+   * doesn't compile with a `delay` otherwise. The last call wins.
+   * @throws {TypeError} If `time` has no `scheduler.timers.wait`.
+   */
+  withTimeSource(time: IProcessTimeSource): IArrangedCurrentProcessOptions<TimedProcessEvent>;
 }

@@ -2,7 +2,7 @@ import { encode } from "./content.ts";
 import type { ICurrentHost, OutputName } from "./current-host.ts";
 import type {
   HandleableSignal,
-  ICurrentProcess,
+  ICurrentProcessProvider,
   ICurrentProcessInput,
   ICurrentProcessOutput,
   ICurrentProcessSignalReceiver,
@@ -102,15 +102,12 @@ function createSignalReceiver(host: ICurrentHost): ICurrentProcessSignalReceiver
 }
 
 /** Our own program, on `host`. `others` is what only one mode has, or has more of. */
-export function createCurrentProcess<TOthers extends Partial<ICurrentProcess>>(
+export function createCurrentProcess<TOthers extends Partial<ICurrentProcessProvider>>(
   host: ICurrentHost,
   others: TOthers,
-): ICurrentProcess & TOthers {
+): ICurrentProcessProvider & TOthers {
   return Object.freeze({
-    // Read when used: in tests, it throws if nothing was declared.
-    get args() {
-      return host.args;
-    },
+    args: host.args,
     input: createInput(host),
     ...createSignalReceiver(host),
     sendSignal: (signal: ProcessSignal): void => {

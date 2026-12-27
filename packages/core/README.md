@@ -23,7 +23,7 @@ ESM and CommonJS, for Node, Deno and Bun. The deterministic provider also runs i
 
 ## Philosophy
 
-`@solidora/process` makes running programs an explicit, injectable dependency: a single object that runs programs and gives access to the one your code runs in, swappable per call site.
+`@solidora/process` makes running programs an explicit, injectable dependency: an object that runs one program or any program, or gives access to the one your code runs in, swappable per call site.
 
 Programs are scoped per call site and never leak into unrelated code, making tests deterministic by design. In a test, the only programs are the ones your test declared, and no real one ever starts. No global patch, no script to install on the test machine.
 
@@ -36,8 +36,10 @@ Your code says what it needs ("run `git` with these arguments") instead of how t
 - **Exit codes are results**: a program that ends with an error code doesn't throw.
 - **Files and streams**: send a file or a stream as input, and the outputs to files or streams.
 - **Follow a program**: read what it prints while it runs, as text, bytes or lines.
-- **Your own program**: its arguments, input, outputs, signals and exit are injected too, as `current`.
-- **Clean stops**: a program is terminated at the end of its scope, or by an `AbortSignal`.
+- **One configured program**: inject a program that already has its arguments, and the code only runs it.
+- **Any program**: inject a runner, and the code chooses the program and its arguments.
+- **Your own program**: its arguments, input, outputs, signals and exit are injected too.
+- **Explicit end**: an `await using` scope makes the end of a background program explicit.
 - **Declared events**: in a test, a program can wait for an input or a signal, or take time on a clock that you move.
 - **Narrow interfaces**: code can ask for only what it uses, such as `IProcessRunner`.
 - **Tree-shakable**: no deterministic process providers bundled when not imported.
@@ -55,14 +57,14 @@ deno add jsr:@solidora/process
 ## Usage
 
 ```typescript
-// PROD: import the default production process provider
-import { createProcessProvider, type IProcessRunner } from "@solidora/process";
+// PROD: import the default production provider that runs any program
+import { createProcessRunnerProvider, type IProcessRunner } from "@solidora/process";
 
 class Repository {
-  constructor(private readonly process: IProcessRunner) {}
+  constructor(private readonly runner: IProcessRunner) {}
 
   async readBranch(): Promise<string> {
-    const { exitCode, output, errorOutput } = await this.process.run("git", [
+    const { exitCode, output, errorOutput } = await this.runner.run("git", [
       "branch",
       "--show-current",
     ]);
@@ -71,52 +73,52 @@ class Repository {
   }
 }
 
-// create a production process provider
-const repository = new Repository(createProcessProvider().asNative().create());
+// create a production process runner
+const repository = new Repository(createProcessRunnerProvider().asNative().create());
 ```
 
 ```typescript
-// TEST: import the deterministic process provider
-import { createProcessProvider } from "@solidora/process/deterministic";
+// TEST: import the deterministic one
+import { createProcessRunnerProvider } from "@solidora/process/deterministic";
 
 it("reads the current branch", async () => {
-  // create a deterministic process provider
-  const process = createProcessProvider()
+  // create a deterministic process runner
+  const runner = createProcessRunnerProvider()
     .asArranged((arrange) =>
       arrange.forProcess("git", (git) => git.withFixedRun({ output: "main\n" })),
     )
     .create();
 
-  expect(await new Repository(process).readBranch()).toBe("main");
+  expect(await new Repository(runner).readBranch()).toBe("main");
 });
 ```
 
 Similar idea for a program that fails, then works - a retry that knows nothing about which mode backs it:
 
 ```typescript
-// PROD: a retrying download, injected with the native process provider
-import { createProcessProvider, type IProcessRunner } from "@solidora/process";
+// PROD: a retrying download, injected with the native process runner
+import { createProcessRunnerProvider, type IProcessRunner } from "@solidora/process";
 
 class Downloader {
-  constructor(private readonly process: IProcessRunner) {}
+  constructor(private readonly runner: IProcessRunner) {}
 
   // returns the number of attempts it took
   async pull(maxAttempts = 3): Promise<number> {
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      const { exitCode } = await this.process.run("git", ["pull"]);
+      const { exitCode } = await this.runner.run("git", ["pull"]);
       if (exitCode === 0) return attempt;
     }
     throw new Error("git pull keeps failing");
   }
 }
 
-await new Downloader(createProcessProvider().asNative().create()).pull();
+await new Downloader(createProcessRunnerProvider().asNative().create()).pull();
 ```
 
 ```typescript
-// TEST: same download, injected with an arranged provider instead
+// TEST: same download, injected with an arranged runner instead
 it("retries until it succeeds", async () => {
-  const process = createProcessProvider()
+  const runner = createProcessRunnerProvider()
     .asArranged((arrange) =>
       arrange.forProcess("git", (git) =>
         git.withRunSequence([
@@ -127,9 +129,19 @@ it("retries until it succeeds", async () => {
     )
     .create();
 
-  expect(await new Downloader(process).pull()).toBe(2);
+  expect(await new Downloader(runner).pull()).toBe(2);
 });
 ```
+
+## Three providers
+
+Each function builds one kind of object to inject, from `@solidora/process` or from `@solidora/process/deterministic`:
+
+| Function                         | Gives                                                       | In a test, you declare                  |
+| -------------------------------- | ----------------------------------------------------------- | --------------------------------------- |
+| `createProcessProvider()`        | An `IProcessProvider`: one program, already configured      | What it does                            |
+| `createProcessRunnerProvider()`  | An `IProcessRunnerProvider`: any program, any arguments     | What each program does, by its name     |
+| `createCurrentProcessProvider()` | An `ICurrentProcessProvider`: the program your code runs in | The arguments and the input it receives |
 
 ## Process modes
 
@@ -141,16 +153,19 @@ it("retries until it succeeds", async () => {
 | Arranged, failure  | The program can't be started                 | Tests of a missing program      |                                |
 
 ```typescript
-createProcessProvider().asNative().create(); // from "@solidora/process"
+createProcessProvider("git", ["status"]).asNative().create(); // from "@solidora/process"
 
 // from "@solidora/process/deterministic"
-createProcessProvider()
+createProcessProvider("git")
+  .asArranged((arrange) =>
+    arrange.withRunSequence([{ exitCode: 1 }, { exitCode: 0 }], { whenExhausted: "repeatLast" }),
+  )
+  .create();
+
+createProcessRunnerProvider()
   .asArranged((arrange) =>
     arrange
       .forProcess("node", (node) => node.withFixedRun({ args: ["--version"], output: "v26.0.0" }))
-      .forProcess("git", (git) =>
-        git.withRunSequence([{ exitCode: 1 }, { exitCode: 0 }], { whenExhausted: "repeatLast" }),
-      )
       .forProcess("svn", (svn) => svn.withFailure("programNotFound")),
   )
   .create();
@@ -158,39 +173,74 @@ createProcessProvider()
 
 `whenExhausted` says what a sequence does once every run was used: `"throw"` (the default) throws, `"cycle"` starts over from the first run, `"repeatLast"` keeps giving the last one.
 
-Running a program that isn't declared throws, and so does calling one with other `args` or `input` than the ones you declared. Using `current` without `forCurrentProcess` throws too.
+Running a program that isn't declared throws, and so does calling one with other `args` or `input` than the ones you declared.
 
 ## Baseline API
 
-Every process provider exposes the same surface:
+One program and a runner have the same two methods. A runner is told the program and its arguments at each call:
 
 ```typescript
-// run, streamRun
-interface IProcessProvider extends IProcessRunner, IProcessStreamRunner {
-  current: ICurrentProcess; // args, input, output, errorOutput, signals, exit
+interface IProcessProvider {
+  program: string;
+  args: readonly string[];
+  run(options?): Promise<...>;
+  streamRun(options?): Promise<...>;
+}
+
+interface IProcessRunnerProvider {
+  run(program, args?, options?): Promise<...>;
+  streamRun(program, args?, options?): Promise<...>;
 }
 ```
 
-`run` waits for the end of the program, and gives its exit code and what it printed:
+Await `run` for the end of the program: it gives its exit code and what it printed.
 
 ```typescript
-const { exitCode, output, errorOutput } = await process.run("git", ["status"]);
+const { exitCode, output, errorOutput } = await runner.run("git", ["status"]);
 ```
 
-`streamRun` starts the program at once, and gives what it prints while it runs:
+Await `streamRun` for its start: it gives what the program prints while it runs.
 
 ```typescript
-await using build = process.streamRun("npm", ["run", "build"], { as: "lines" });
+const build = await runner.streamRun("npm", ["run", "build"], { as: "lines" });
 for await (const line of build.output) show(line);
 const { exitCode } = await build.waitForExit();
 ```
 
-Both take the same options: `input`, `output`, `errorOutput`, `as`, `currentDirectory`, `environmentVariables` and `signal`.
+Both take the options `input`, `output`, `errorOutput`, `as` and `signal`. `currentDirectory` and `environmentVariables` are given to `createProcessProvider()` for one program, and to each call of a runner.
 
-`current` is the program that your code runs in. What a started program receives and prints, your code reads and writes here:
+### A program in the background
+
+A started program goes on after the function that started it returns, and yours waits for it before ending by itself. When you need it only for a while, `await using` terminates it at the end of the scope:
 
 ```typescript
-async function greet({ current }: IProcessProvider): Promise<void> {
+async function withServer(server: IProcessProvider, work: () => Promise<void>): Promise<void> {
+  await using running = await server.streamRun({ as: "lines" });
+  for await (const line of running.output) if (line === "ready") break;
+  await work();
+} // using's scope makes the server stop here, even if work() throws
+```
+
+```typescript
+// PROD: a real server, with its arguments
+const server = createProcessProvider("node", ["server.js", "--port", "80", "--logs", "server.log"])
+  .asNative()
+  .create();
+
+// TEST: a fake one, ready at once, which runs until it is terminated
+const server = createProcessProvider("fakeServer")
+  .asArranged((arrange) =>
+    arrange.withFixedRun({ eventSequence: [{ output: "ready\n" }, { signal: "SIGTERM" }] }),
+  )
+  .create();
+```
+
+### Your own program
+
+`createCurrentProcessProvider()` gives the program that your code runs in. What a started program receives and prints, your code reads and writes here:
+
+```typescript
+async function greet(current: ICurrentProcessProvider): Promise<void> {
   const greeting = current.args[0] ?? "hello";
   for await (const name of current.input.streamRead({ as: "lines" })) {
     await current.output.write(`${greeting} ${name}\n`);
@@ -200,18 +250,14 @@ async function greet({ current }: IProcessProvider): Promise<void> {
 
 It also handles and sends signals, with `onSignal`, `waitForSignal` and `sendSignal`, and ends the program with `exit`.
 
-In a test, `forCurrentProcess` declares its arguments and input:
+In a test, declare its arguments and input, and read what it printed:
 
 ```typescript
-const process = createProcessProvider()
-  .asArranged((arrange) =>
-    arrange.forCurrentProcess((current) =>
-      current.withFixedRun({ args: ["hi"], input: "ana\nbob\n" }),
-    ),
-  )
+const current = createCurrentProcessProvider()
+  .asArranged((arrange) => arrange.withFixedRun({ args: ["hi"], input: "ana\nbob\n" }))
   .create();
-await greet(process);
-expect(await process.current.output.read()).toBe("hi ana\nhi bob\n");
+await greet(current);
+expect(await current.output.read()).toBe("hi ana\nhi bob\n");
 ```
 
 > [!WARNING]
@@ -229,7 +275,7 @@ current.exit(exitCode);
 
 ## Errors
 
-- `ProcessError`: a program that can't be started. Its `reason` is `"programNotFound"`, `"currentDirectoryNotFound"`, `"permissionDenied"`, `"fileNotFound"`, `"fileAlreadyExists"` or `"other"`.
+- `ProcessError`: a program that can't be started. `run` and `streamRun` both reject with it. Its `reason` is `"programNotFound"`, `"currentDirectoryNotFound"`, `"permissionDenied"`, `"fileNotFound"`, `"fileAlreadyExists"` or `"other"`.
 - `TypeError`: a wrong argument.
 
 ## Learn more

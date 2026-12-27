@@ -14,8 +14,8 @@
   </a>
 </p>
 
-Injectable processes for TypeScript and JavaScript: run programs, stream their output, send them signals, and read, print or exit in your own, through an `IProcessProvider`.  
-Swap in a deterministic provider when tests need programs that answer, fail or hang on demand.
+Injectable processes for TypeScript and JavaScript: run programs, stream their output, send them signals, and read, print or exit in your own.  
+Swap in deterministic providers when tests need programs that answer, fail or hang on demand.
 
 **`@solidora/process` is still in a PRE-MAJOR version and subject to BREAKING CHANGES!**
 

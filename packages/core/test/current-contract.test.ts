@@ -1,11 +1,11 @@
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vite-plus/test";
 import {
-  createProcessProvider as createArranged,
+  createCurrentProcessProvider,
   type CurrentRun,
   ProcessExitInterruption,
 } from "../src/deterministic.ts";
-import { createProcessProvider as createNative, type HandleableSignal } from "../src/index.ts";
+import { createProcessProvider, type HandleableSignal } from "../src/index.ts";
 import { type ProgramName, PROGRAMS } from "./current-programs.ts";
 import { NODE } from "./helpers.ts";
 
@@ -26,9 +26,11 @@ async function runNative(
   name: ProgramName,
   { args = [], input, signals = [] }: IScenario,
 ): Promise<IOutcome> {
-  const { streamRun } = createNative().asNative().create();
   const path = fileURLToPath(new URL("current-programs.ts", import.meta.url));
-  const running = streamRun(NODE, [path, name, ...args], {
+  const program = createProcessProvider(NODE, [path, name, ...args])
+    .asNative()
+    .create();
+  const running = await program.streamRun({
     input: { content: input ?? "" },
     as: "lines",
   });
@@ -61,18 +63,18 @@ async function runArranged(
             { signal },
           ]),
         };
-  const provider = createArranged()
-    .asArranged((arrange) => arrange.forCurrentProcess((current) => current.withFixedRun(run)))
+  const current = createCurrentProcessProvider()
+    .asArranged((arrange) => arrange.withFixedRun(run))
     .create();
   // A program that returns ends with 0: only here nothing says so.
-  const exitCode = await PROGRAMS[name](provider).then(
+  const exitCode = await PROGRAMS[name](current).then(
     () => 0,
     (error: ProcessExitInterruption) => {
       expect(error).toBeInstanceOf(ProcessExitInterruption);
       return error.exitCode;
     },
   );
-  const { output, errorOutput } = provider.current;
+  const { output, errorOutput } = current;
   return {
     exitCode,
     output: (await output.read()).replace(/\n$/, ""),
