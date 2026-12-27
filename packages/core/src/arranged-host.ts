@@ -10,8 +10,16 @@ export class ArrangedHost implements IProcessHost {
   readonly #outcomes: ReadonlyMap<string, RunPicker | ProcessErrorReason>;
   readonly #sources: IArrangedSources;
 
-  constructor(plans: ReadonlyMap<string, ProgramPlan>, sources: IArrangedSources) {
+  readonly #assertNotOver: () => void;
+
+  /** `assertNotOver` throws once our own program has ended: it can't start any other. */
+  constructor(
+    plans: ReadonlyMap<string, ProgramPlan>,
+    sources: IArrangedSources,
+    assertNotOver: () => void,
+  ) {
     this.#sources = sources;
+    this.#assertNotOver = assertNotOver;
     this.#outcomes = new Map(
       [...plans].map(([program, plan]) => [
         program,
@@ -21,6 +29,7 @@ export class ArrangedHost implements IProcessHost {
   }
 
   start(request: IStartRequest): IStartedProgram {
+    this.#assertNotOver();
     const { program, args } = request;
     const outcome = this.#outcomes.get(program);
     if (outcome === undefined) {

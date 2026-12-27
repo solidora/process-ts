@@ -1,5 +1,5 @@
 // The arranged provider, from the package's deterministic entry: it works on every runtime.
-import { createProcessProvider } from "@solidora/process/deterministic";
+import { createProcessProvider, ProcessExitInterruption } from "@solidora/process/deterministic";
 import { check, checkRejects, scenario } from "./scenario.ts";
 
 const { run, streamRun } = createProcessProvider()
@@ -43,6 +43,35 @@ export const done: Promise<void> = scenario({
     const server = streamRun("server");
     server.sendSignal("SIGINT");
     check((await server.waitForExit()).exitCode === 130, "exit code");
+  },
+  "our own program reads, prints, handles signals and exits": async () => {
+    const { current } = createProcessProvider()
+      .asArranged((arrange) =>
+        arrange.forCurrentProcess((own) =>
+          own.withFixedRun({
+            args: ["hello"],
+            eventSequence: [{ input: "héllo\nbob\n" }, { output: "ready" }, { signal: "SIGTERM" }],
+          }),
+        ),
+      )
+      .create();
+    check(current.args.join() === "hello", "arguments");
+    const lines: string[] = [];
+    for await (const line of current.input.streamRead({ as: "lines" })) {
+      // The input only ends after the last event.
+      if (lines.push(line) === 2) break;
+    }
+    check(lines.join("|") === "héllo|bob", `lines: got ${lines.join("|")}`);
+    const stopping = current.waitForSignal(["SIGINT", "SIGTERM"]);
+    await current.output.write("ready");
+    check((await stopping) === "SIGTERM", "signal");
+    try {
+      current.exit(4);
+    } catch (error) {
+      check(error instanceof ProcessExitInterruption && error.exitCode === 4, "interruption");
+    }
+    check((await current.waitForExit()).exitCode === 4, "exit code");
+    check((await current.output.read()) === "ready", "output");
   },
   "declared failures happen": () => checkRejects(() => run("svn"), "programNotFound", "failure"),
 });

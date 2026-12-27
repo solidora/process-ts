@@ -6,7 +6,8 @@
 import * as childProcess from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
-import * as process from "node:process";
+// Its default export: the others don't have what it inherits, such as on().
+import process from "node:process";
 import { createNativeProcessProvider, type IProcessProviderBuilder } from "./system-builder.ts";
 
 /** Starts building a native process provider: `asNative()` runs the programs of the system. */
