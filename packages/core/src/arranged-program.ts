@@ -44,7 +44,9 @@ function matchInput(program: string, candidates: readonly IRun[], input: Uint8Ar
 /** One call of an arranged program. */
 export class ArrangedProgram implements IStartedProgram {
   readonly input: IProgramInput | undefined;
+  readonly started: Promise<boolean>;
   readonly exit: Promise<number>;
+  #settleStart!: (started: boolean) => void;
   readonly #request: IStartRequest;
   readonly #time: IProcessTimeSource | undefined;
   readonly #received = new ArrangedInput(() => this.#wake());
@@ -63,7 +65,10 @@ export class ArrangedProgram implements IStartedProgram {
     if (request.input === "fed") this.input = this.#received;
     if (request.input === undefined) this.#received.end();
     if (typeof outcome !== "string") this.#signals = new SignalInbox(awaitedBy(outcome[0]));
-    this.exit = this.#live(outcome, sources.filesystem);
+    this.started = new Promise((resolve) => {
+      this.#settleStart = resolve;
+    });
+    this.exit = this.#live(outcome, sources.filesystem).finally(() => this.#settleStart(false));
   }
 
   sendSignal(signal: ProcessSignal): void {
@@ -129,6 +134,7 @@ export class ArrangedProgram implements IStartedProgram {
     if (typeof outcome === "string") {
       throw new ProcessError({ reason: outcome, program: this.#request.program });
     }
+    this.#settleStart(true);
     return outcome[0].receivesAll ? this.#chooseByInput(outcome) : outcome[0];
   }
 

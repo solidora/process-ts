@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import {
   createProcessProvider,
+  createProcessRunnerProvider,
   type ArrangedRun,
   type IArrangedProcessOptions,
+  type IArrangedProcessRunnerOptions,
   type IArrangedRunsOptions,
-  type IDeterministicProcessProviderBuilder,
-  type IProcessProvider,
+  type IDeterministicProcessRunnerProviderBuilder,
+  type IProcessRunnerProvider,
   type IProcessTimeSource,
   type TimedProcessEvent,
 } from "../src/deterministic.ts";
@@ -19,15 +21,15 @@ import {
   streamOf,
 } from "./helpers.ts";
 
-const asArranged: IDeterministicProcessProviderBuilder["asArranged"] = (configure) =>
-  createProcessProvider().asArranged(configure);
+const asArranged: IDeterministicProcessRunnerProviderBuilder["asArranged"] = (configure) =>
+  createProcessRunnerProvider().asArranged(configure);
 
 /** A provider where "tool" has `runs`, fixed, and can use a filesystem and a clock. */
 const withRuns = (
   runs: readonly ArrangedRun<TimedProcessEvent>[],
   files = new MemoryFiles(),
   time: IProcessTimeSource = new ManualTime(),
-): IProcessProvider =>
+): IProcessRunnerProvider =>
   asArranged((arrange) =>
     arrange
       .withFilesystemSource(files)
@@ -38,7 +40,7 @@ const withRuns = (
       }),
   ).create();
 
-const withEvents = (...eventSequence: TimedProcessEvent[]): IProcessProvider =>
+const withEvents = (...eventSequence: TimedProcessEvent[]): IProcessRunnerProvider =>
   withRuns([{ eventSequence, exitCode: 5 }]);
 
 describe("the runs of a program", () => {
@@ -95,7 +97,7 @@ describe("the runs of a program", () => {
       'The program "git" was not arranged: declare it with forProcess("git", ...)',
     );
     expect(stream.disposals).toBe(1);
-    expect(() => streamRun("git")).toThrow("was not arranged");
+    await expect(streamRun("git")).rejects.toThrow("was not arranged");
   });
 
   it("gives a sequence of runs in order, from the first one for each provider", async () => {
@@ -219,13 +221,17 @@ describe("the events of a run", () => {
   it("has no empty last line", async () => {
     const { streamRun } = withRuns([{ output: "a\n\nb\n" }]);
 
-    expect(await collect(streamRun("tool", [], { as: "lines" }).output)).toEqual(["a", "", "b"]);
+    expect(await collect((await streamRun("tool", [], { as: "lines" })).output)).toEqual([
+      "a",
+      "",
+      "b",
+    ]);
   });
 
   it("prints no empty piece", async () => {
     const { streamRun } = withEvents({ output: "" }, { output: "a" }, { output: "" });
 
-    expect(await collect(streamRun("tool", [], { as: "bytes" }).output)).toHaveLength(1);
+    expect(await collect((await streamRun("tool", [], { as: "bytes" })).output)).toHaveLength(1);
   });
 
   it("throws as soon as an input is wrong, or ends too early", async () => {
@@ -254,7 +260,7 @@ describe("the events of a run", () => {
       time,
     );
 
-    const running = streamRun("tool", [], { input: { stream } });
+    const running = await streamRun("tool", [], { input: { stream } });
     await settle();
     expect(sent).toBe(1);
     await time.move(1);
@@ -281,7 +287,7 @@ describe("the events of a run", () => {
     );
     const stream = new RecordingStream();
 
-    const running = streamRun("tool", [], { output: { stream } });
+    const running = await streamRun("tool", [], { output: { stream } });
     await time.move(1);
     expect(stream.text).toBe("");
     await time.move(0.5);
@@ -293,7 +299,7 @@ describe("the events of a run", () => {
   it.each(["SIGTERM", "SIGINT", "SIGHUP", "SIGUSR1", "SIGUSR2"] as const)(
     "can wait for %s",
     async (signal) => {
-      const running = withEvents({ signal }).streamRun("tool");
+      const running = await withEvents({ signal }).streamRun("tool");
       running.sendSignal(signal);
 
       expect(await running.waitForExit()).toEqual({ exitCode: 5 });
@@ -307,7 +313,7 @@ describe("the events of a run", () => {
       { signal: "SIGTERM" },
       { output: "bye" },
     );
-    const running = streamRun("tool");
+    const running = await streamRun("tool");
     running.sendSignal("SIGTERM");
     running.sendSignal("SIGUSR1");
 
@@ -317,7 +323,7 @@ describe("the events of a run", () => {
 
   it("ends with a signal that no event left waits for", async () => {
     const { streamRun } = withEvents({ signal: "SIGHUP" }, { signal: "SIGTERM" });
-    const running = streamRun("tool");
+    const running = await streamRun("tool");
     running.sendSignal("SIGHUP");
     running.sendSignal("SIGHUP");
     running.sendSignal("SIGINT");
@@ -331,7 +337,7 @@ describe("the events of a run", () => {
       await new Promise(() => {});
       yield "";
     })();
-    const running = streamRun("tool", [], { input: { stream } });
+    const running = await streamRun("tool", [], { input: { stream } });
     running.sendSignal("SIGUSR2");
 
     expect(await running.waitForExit()).toEqual({ exitCode: 140 });
@@ -350,7 +356,7 @@ describe("the events of a run", () => {
   });
 
   it("is forced to end where it waits for something else, once disposed of", async () => {
-    const running = withEvents(
+    const running = await withEvents(
       { signal: "SIGTERM" },
       { output: "not now" },
       { signal: "SIGINT" },
@@ -368,7 +374,7 @@ describe("the events of a run", () => {
       undefined,
       time,
     );
-    const running = streamRun("tool");
+    const running = await streamRun("tool");
     const disposing = running.dispose();
     await time.move(4);
     await time.move(1);
@@ -383,7 +389,7 @@ describe("the events of a run", () => {
         server.withFixedRun({ eventSequence: [{ signal: "SIGTERM" }, { output: "bye" }] }),
       ),
     ).create();
-    const running = streamRun("server");
+    const running = await streamRun("server");
     await running.dispose();
 
     expect(await running.waitForExit()).toEqual({ exitCode: 0 });
@@ -537,28 +543,30 @@ describe("the paths of a call", () => {
 });
 
 describe("what can't be declared", () => {
-  const git = (configure: (git: IArrangedRunsOptions<never>) => unknown) => () =>
+  const git = (configure: (git: IArrangedRunsOptions<ArrangedRun<never>>) => unknown) => () =>
     asArranged((arrange) =>
       arrange.forProcess("git", configure as (git: IArrangedRunsOptions) => object),
     );
   const fixed = (run: unknown) => git((runs) => runs.withFixedRun(run as ArrangedRun<never>));
   const event = (value: unknown) => fixed({ eventSequence: [value] });
   const arranged = (configure: unknown) => () =>
-    asArranged(configure as (arrange: IArrangedProcessOptions) => IArrangedProcessOptions);
+    asArranged(
+      configure as (arrange: IArrangedProcessRunnerOptions) => IArrangedProcessRunnerOptions,
+    );
 
   it.each<[string, () => unknown]>([
     ["asArranged() takes a function", arranged(undefined)],
     ["asArranged() needs its function to declare something", arranged(() => {})],
     [
       "forProcess()'s program must be a string that isn't empty",
-      arranged((arrange: IArrangedProcessOptions) =>
+      arranged((arrange: IArrangedProcessRunnerOptions) =>
         arrange.forProcess("", (runs) => runs.withFixedRun({})),
       ),
     ],
     ["forProcess() needs its function to declare something", git((runs) => runs)],
     [
       'forProcess() was already called for "git"',
-      arranged((arrange: IArrangedProcessOptions) =>
+      arranged((arrange: IArrangedProcessRunnerOptions) =>
         arrange
           .forProcess("git", (runs) => runs.withFixedRun({}))
           .forProcess("git", (runs) => runs.withFixedRun({})),
@@ -566,13 +574,15 @@ describe("what can't be declared", () => {
     ],
     [
       "withFilesystemSource() takes a filesystem provider",
-      arranged((arrange: IArrangedProcessOptions) =>
+      arranged((arrange: IArrangedProcessRunnerOptions) =>
         arrange.withFilesystemSource({ file: {} } as MemoryFiles),
       ),
     ],
     [
       "withTimeSource() takes a time provider",
-      arranged((arrange: IArrangedProcessOptions) => arrange.withTimeSource({} as ManualTime)),
+      arranged((arrange: IArrangedProcessRunnerOptions) =>
+        arrange.withTimeSource({} as ManualTime),
+      ),
     ],
     [
       "A program has either fixed runs, one sequence of runs, or one failure",
@@ -593,11 +603,13 @@ describe("what can't be declared", () => {
     ["needs its function to declare something", git(() => undefined)],
     [
       "withTimeSource() takes a time provider",
-      arranged((arrange: IArrangedProcessOptions) => arrange.withTimeSource(undefined as never)),
+      arranged((arrange: IArrangedProcessRunnerOptions) =>
+        arrange.withTimeSource(undefined as never),
+      ),
     ],
     [
       "withFilesystemSource() takes a filesystem",
-      arranged((arrange: IArrangedProcessOptions) =>
+      arranged((arrange: IArrangedProcessRunnerOptions) =>
         arrange.withFilesystemSource(undefined as never),
       ),
     ],
@@ -638,5 +650,100 @@ describe("what can't be declared", () => {
   ])("throws a TypeError: %s", (message, declare) => {
     expect(declare).toThrow(TypeError);
     expect(declare).toThrow(message);
+  });
+});
+
+describe("one program", () => {
+  it("does what its runs say, in order", async () => {
+    const builder = createProcessProvider("npm", ["publish"]).asArranged((arrange) =>
+      arrange.withRunSequence([{ exitCode: 1 }, { output: "done" }]),
+    );
+    for (const npm of [builder.create(), builder.create()]) {
+      expect((await npm.run()).exitCode).toBe(1);
+      expect((await npm.run()).output).toBe("done");
+      await expect(npm.run()).rejects.toThrow(RangeError);
+    }
+  });
+
+  it("can fail to start", async () => {
+    const svn = createProcessProvider("svn")
+      .asArranged((arrange) => arrange.withFailure("programNotFound"))
+      .create();
+
+    await expect(svn.run()).rejects.toMatchObject({ reason: "programNotFound" });
+    await expect(svn.streamRun()).rejects.toMatchObject({ reason: "programNotFound" });
+  });
+
+  it("uses files and a clock", async () => {
+    const files = new MemoryFiles();
+    const time = new ManualTime();
+    const server = createProcessProvider("fakeServer")
+      .asArranged((arrange) =>
+        arrange
+          .withFilesystemSource(files)
+          .withTimeSource(time)
+          .withFixedRun({
+            eventSequence: [{ output: "ready" }, { delay: { seconds: 1 } }, { output: "!" }],
+          }),
+      )
+      .create();
+    const running = await server.streamRun({ output: { path: "log" } });
+    await time.move(0);
+    expect(files.contents.get("log")).toBe("ready");
+    await time.move(1);
+
+    expect(await running.waitForExit()).toEqual({ exitCode: 0 });
+    expect(files.contents.get("log")).toBe("ready!");
+  });
+
+  it.each<[string, unknown]>([
+    ["asArranged() takes a function", undefined],
+    ["e.g. (arrange) => arrange.withFixedRun(", (arrange: unknown) => arrange],
+    [
+      "A run can't have args: createProcessProvider() already has them",
+      (arrange: IArrangedProcessOptions) => arrange.withFixedRun({ args: ["a"] } as never),
+    ],
+    [
+      "A run can't have args",
+      (arrange: IArrangedProcessOptions) => arrange.withRunSequence([{ args: [] } as never]),
+    ],
+    [
+      'The run of "tool" has a delay, which needs withTimeSource(time)',
+      (arrange: IArrangedProcessOptions) =>
+        arrange.withFixedRun({ eventSequence: [{ delay: { seconds: 1 } }] } as never),
+    ],
+    [
+      "A program has either fixed runs",
+      (arrange: IArrangedProcessOptions) => {
+        arrange.withFixedRun({});
+        return arrange.withFailure("other");
+      },
+    ],
+  ])("throws a TypeError: %s", (message, configure) => {
+    const declare = (): unknown => createProcessProvider("tool").asArranged(configure as never);
+
+    expect(declare).toThrow(TypeError);
+    expect(declare).toThrow(message);
+  });
+});
+
+describe("the start of a program that is followed", () => {
+  it("is over before its input is read", async () => {
+    const stream = (async function* () {
+      await new Promise(() => {});
+      yield "";
+    })();
+    const running = await withRuns([{ input: "a" }, { input: "b" }]).streamRun("tool", [], {
+      input: { stream },
+    });
+    await running.dispose();
+
+    expect(await running.waitForExit()).toEqual({ exitCode: 143 });
+  });
+
+  it("throws for a file that can't be opened", async () => {
+    await expect(
+      withRuns([{}]).streamRun("tool", [], { input: { path: "missing" } }),
+    ).rejects.toMatchObject({ reason: "fileNotFound" });
   });
 });

@@ -48,6 +48,7 @@ const toInput = (stdin: Writable): IProgramInput => ({
 /** A program of the system, started. */
 class NativeProgram implements IStartedProgram {
   readonly input: IProgramInput | undefined;
+  readonly started: Promise<boolean>;
   readonly exit: Promise<number>;
   readonly #child: ChildProcess;
   readonly #delays: IEndDelays;
@@ -66,6 +67,11 @@ class NativeProgram implements IStartedProgram {
     // A program that ends before it read everything is no error.
     child.stdin?.on("error", () => {});
     this.input = child.stdin === null ? undefined : toInput(child.stdin);
+    this.started = new Promise((resolve) => {
+      child.on("spawn", () => resolve(true));
+      // Of a program that runs, it would come after "spawn", and so change nothing.
+      child.on("error", () => resolve(false));
+    });
     this.exit = new Promise((resolve, reject) => {
       child.on("error", (error) => {
         if (child.pid === undefined) reject(toError(error));

@@ -108,24 +108,38 @@ function readRun(run: unknown): IRun {
   };
 }
 
-/** What `forProcess()` gives to its function. The types only allow one kind of plan. */
-class RunsOptions {
+function readRunWithoutArgs(run: unknown): IRun {
+  const read = readRun(run);
+  if (read.args !== undefined) {
+    throw new TypeError("A run can't have args: createProcessProvider() already has them");
+  }
+  return read;
+}
+
+/** Declares what a program does. The types only allow one kind of plan. */
+export class RunsOptions {
   plan: ProgramPlan | undefined;
+  readonly #readRun: (run: unknown) => IRun;
+
+  /** `hasArgs` tells whether a run can have some: not once they are already known. */
+  constructor(hasArgs: boolean) {
+    this.#readRun = hasArgs ? readRun : readRunWithoutArgs;
+  }
 
   withFixedRun(run: unknown): this {
     if (this.plan?.kind === "fixed") {
-      this.plan = { kind: "fixed", runs: [...this.plan.runs, readRun(run)] };
+      this.plan = { kind: "fixed", runs: [...this.plan.runs, this.#readRun(run)] };
       return this;
     }
     this.#assertFree();
-    this.plan = { kind: "fixed", runs: [readRun(run)] };
+    this.plan = { kind: "fixed", runs: [this.#readRun(run)] };
     return this;
   }
 
   withRunSequence(runs: readonly unknown[], options?: ISequenceOptions): this {
     this.#assertFree();
     const { values, whenExhausted } = declareSequence("run", runs, options);
-    this.plan = { kind: "sequence", runs: { values: values.map(readRun), whenExhausted } };
+    this.plan = { kind: "sequence", runs: { values: values.map(this.#readRun), whenExhausted } };
     return this;
   }
 
@@ -149,7 +163,8 @@ export interface ICurrentRun {
   readonly events: readonly RunEvent[];
 }
 
-function readCurrentRun(run: unknown): ICurrentRun {
+/** Checks and copies the run of our own program. */
+export function readCurrentRun(run: unknown): ICurrentRun {
   assertObject("The run of the current program", run);
   const produced = ["output", "errorOutput", "exitCode"].find((key) => key in run);
   if (produced !== undefined) {
@@ -165,28 +180,9 @@ function readCurrentRun(run: unknown): ICurrentRun {
   };
 }
 
-/** What `forCurrentProcess()` gives to its function. */
-class CurrentRunOptions {
-  run: ICurrentRun | undefined;
-
-  withFixedRun(run: unknown): this {
-    if (this.run !== undefined) throw new TypeError("The current program has only one run");
-    this.run = readCurrentRun(run);
-    return this;
-  }
-}
-
-/** Reads what `configure`, given to `forCurrentProcess()`, declares. */
-export function readCurrentPlan(configure: unknown): ICurrentRun {
-  const options = new CurrentRunOptions();
-  const example = '(current) => current.withFixedRun({ input: "yes" })';
-  configureWith("forCurrentProcess", configure, options, example, () => options.run !== undefined);
-  return options.run as ICurrentRun;
-}
-
 /** Reads what `configure`, given to `forProcess()`, declares. */
 export function readPlan(configure: unknown): ProgramPlan {
-  const options = new RunsOptions();
+  const options = new RunsOptions(true);
   const example = '(git) => git.withFixedRun({ output: "clean" })';
   configureWith("forProcess", configure, options, example, () => options.plan !== undefined);
   return options.plan as ProgramPlan;

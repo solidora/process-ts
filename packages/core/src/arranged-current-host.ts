@@ -19,7 +19,7 @@ interface IListener {
 
 /** The program that a test declared for the code under test to be in. */
 export class ArrangedCurrentHost implements ICurrentHost {
-  readonly #run: ICurrentRun | undefined;
+  readonly args: readonly string[];
   readonly #time: IProcessTimeSource | undefined;
   readonly #changes = new Changes();
   readonly #printed = { output: new Collector(), errorOutput: new Collector() } as const;
@@ -35,23 +35,19 @@ export class ArrangedCurrentHost implements ICurrentHost {
   /** Why nothing more can be done. */
   #over: { readonly error: unknown } | undefined;
 
-  constructor(run: ICurrentRun | undefined, time: IProcessTimeSource | undefined) {
-    this.#run = run;
+  constructor({ args, events }: ICurrentRun, time: IProcessTimeSource | undefined) {
+    this.args = args;
     this.#time = time;
     this.#exit = new Promise((resolve) => {
       this.#settleExit = resolve;
     });
     // Whoever waits for it gets its error, but no one may.
     this.#exit.catch(() => {});
-    if (run !== undefined) void this.#play(run.events);
-  }
-
-  get args(): readonly string[] {
-    return this.#declared().args;
+    void this.#play(events);
   }
 
   async readPiece(cancelled: AbortSignal): Promise<Uint8Array | undefined> {
-    this.#assertRunning();
+    this.#assertNotOver();
     const isReady = (): boolean => this.#incoming !== undefined || this.#isInputOver;
     await unlessAborted(this.#changes.until(isReady), cancelled);
     if (cancelled.aborted) return undefined;
@@ -63,15 +59,15 @@ export class ArrangedCurrentHost implements ICurrentHost {
   }
 
   async print(name: OutputName, bytes: Uint8Array): Promise<void> {
-    this.#assertRunning();
+    this.#assertNotOver();
     this.#printed[name].push(bytes.slice());
     this.#changes.notify();
     // The event that waited for something else has just ended the run.
-    this.assertNotOver();
+    this.#assertNotOver();
   }
 
   listen(signal: HandleableSignal, handler: Handler): () => void {
-    this.#assertRunning();
+    this.#assertNotOver();
     const listener = { signal, handler };
     this.#listeners = [...this.#listeners, listener];
     this.#changes.notify();
@@ -85,14 +81,14 @@ export class ArrangedCurrentHost implements ICurrentHost {
   }
 
   sendSignal(signal: ProcessSignal): void {
-    this.#assertRunning();
+    this.#assertNotOver();
     if (signal === "SIGKILL" || !this.#isHandled(signal)) this.exit(exitCodeOf(signal));
     // As in the system: handled after the current code, not in the middle of it.
     void Promise.resolve().then(() => this.#deliver(signal));
   }
 
   exit(exitCode: number): never {
-    this.#assertRunning();
+    this.#assertNotOver();
     const error = new ProcessExitInterruption(exitCode);
     this.#settleExit(Object.freeze({ exitCode }));
     this.#end(error);
@@ -100,33 +96,17 @@ export class ArrangedCurrentHost implements ICurrentHost {
   }
 
   /** @throws What ended the program, if it has ended. */
-  assertNotOver(): void {
+  #assertNotOver(): void {
     if (this.#over !== undefined) throw this.#over.error;
   }
 
   /** Everything printed so far. */
   printedTo(name: OutputName): Uint8Array {
-    this.#declared();
     return this.#printed[name].bytes();
   }
 
-  async waitForExit(): Promise<IProcessExit> {
-    this.#declared();
+  waitForExit(): Promise<IProcessExit> {
     return this.#exit;
-  }
-
-  #declared(): ICurrentRun {
-    if (this.#run === undefined) {
-      throw new Error(
-        "The current program was not arranged: declare what it receives with forCurrentProcess((current) => current.withFixedRun({ ... }))",
-      );
-    }
-    return this.#run;
-  }
-
-  #assertRunning(): void {
-    this.#declared();
-    this.assertNotOver();
   }
 
   #end(error: unknown): void {

@@ -1,6 +1,10 @@
 // The native provider, from the package's main entry. Bundles for browsers and Workers get an empty
 // node:child_process: there the entry must load, and only create() throw.
-import { createProcessProvider } from "@solidora/process";
+import {
+  createCurrentProcessProvider,
+  createProcessProvider,
+  createProcessRunnerProvider,
+} from "@solidora/process";
 import { check, checkRejects, checkThrows, scenario } from "./scenario.ts";
 
 const { navigator } = globalThis as { navigator?: { userAgent?: string } };
@@ -8,7 +12,7 @@ const hasProcesses = !/^(Mozilla|Cloudflare-Workers)/.test(navigator?.userAgent 
 
 // Programs of any Linux or macOS, rather than the runtime itself: each has its own options.
 async function checkPrograms(): Promise<void> {
-  const { run, streamRun } = createProcessProvider().asNative().create();
+  const { run, streamRun } = createProcessRunnerProvider().asNative().create();
   const sh = (code: string): [string, string[]] => ["sh", ["-c", code]];
   const path = `/tmp/solidora-smoke-${Date.now()}-${Math.random()}`;
 
@@ -38,13 +42,13 @@ async function checkPrograms(): Promise<void> {
   }
 
   const lines: string[] = [];
-  const counted = streamRun(...sh("echo one; sleep 0.1; echo two"), { as: "lines" });
+  const counted = await streamRun(...sh("echo one; sleep 0.1; echo two"), { as: "lines" });
   for await (const line of counted.output) lines.push(line);
   check(lines.join() === "one,two", `lines: got ${lines.join()}`);
   check((await counted.waitForExit()).exitCode === 0, "exit code of a stream");
 
   for (const signal of ["SIGINT", "SIGTERM", "SIGKILL"] as const) {
-    const sleeping = streamRun("sleep", ["20"]);
+    const sleeping = await streamRun("sleep", ["20"]);
     sleeping.sendSignal(signal);
     const { exitCode } = await sleeping.waitForExit();
     check(
@@ -52,7 +56,7 @@ async function checkPrograms(): Promise<void> {
       `${signal}: ${exitCode}`,
     );
   }
-  const disposed = streamRun("sleep", ["20"]);
+  const disposed = await streamRun("sleep", ["20"]);
   await disposed.dispose();
   check((await disposed.waitForExit()).exitCode === 143, "disposed");
   const late: Promise<unknown> = run("sleep", ["20"], { signal: AbortSignal.timeout(50) });
@@ -65,13 +69,20 @@ async function checkPrograms(): Promise<void> {
   await checkRejects(() => run("cat", [], nowhere), "currentDirectoryNotFound", "directory");
   const missing = { input: { path: "/solidora/missing" } };
   await checkRejects(() => run("cat", [], missing), "fileNotFound", "missing file");
-  const failed = streamRun("solidora-missing");
-  await failed.dispose();
+  await checkRejects(() => streamRun("solidora-missing"), "programNotFound", "start");
+  await checkRejects(() => streamRun("/etc/hostname"), "permissionDenied", "start");
+
+  const configuration = { currentDirectory: "/", environmentVariables: { ADDED: "yes" } };
+  const command = ["-c", 'printf %s "$1 $ADDED $(pwd)"', "sh", "--port"];
+  const configured = createProcessProvider("sh", command, configuration).asNative().create();
+  check(configured.program === "sh" && configured.args.length === 4, "command");
+  const { output } = await configured.run();
+  check(output === "--port yes /", `configured: got ${output}`);
 }
 
 // Not the end of the input nor exit(): this program is also the one that runs the tests.
 async function checkCurrentProgram(): Promise<void> {
-  const { current } = createProcessProvider().asNative().create();
+  const current = createCurrentProcessProvider().asNative().create();
   check(Array.isArray(current.args), "arguments");
   await current.output.write("");
   await current.errorOutput.streamWrite().write(new Uint8Array());
@@ -93,7 +104,16 @@ async function checkCurrentProgram(): Promise<void> {
 export const done: Promise<void> = scenario({
   "every operation works, or create() says why not": async () => {
     if (hasProcesses) await checkPrograms();
-    else checkThrows(() => createProcessProvider().asNative().create(), TypeError, "create()");
+    else {
+      const builders = [
+        createProcessProvider("sh"),
+        createProcessRunnerProvider(),
+        createCurrentProcessProvider(),
+      ];
+      for (const builder of builders) {
+        checkThrows(() => builder.asNative().create(), TypeError, "create()");
+      }
+    }
   },
   "our own program reads, prints and handles signals": async () => {
     if (hasProcesses) await checkCurrentProgram();

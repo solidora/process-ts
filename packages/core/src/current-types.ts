@@ -70,7 +70,7 @@ export interface ICurrentProcessSignalReceiver {
 }
 
 /** Our own program: what a started one has, seen from the inside. */
-export interface ICurrentProcess extends ICurrentProcessSignalReceiver {
+export interface ICurrentProcessProvider extends ICurrentProcessSignalReceiver {
   /** What the program was started with, after the runtime and the script. */
   readonly args: readonly string[];
   /** What it reads. */

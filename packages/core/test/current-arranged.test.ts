@@ -1,27 +1,20 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import {
+  createCurrentProcessProvider,
   createProcessProvider,
   type CurrentRun,
-  type IArrangedProcessOptions,
-  type IArrangedProcessProvider,
+  type IArrangedCurrentProcessProvider,
   ProcessExitInterruption,
   type TimedProcessEvent,
 } from "../src/deterministic.ts";
 import { collect, ManualTime, settle } from "./helpers.ts";
 
-type Arrange = IArrangedProcessOptions<TimedProcessEvent>;
-
 const create = (
   run: CurrentRun<TimedProcessEvent>,
   time = new ManualTime(),
-  others: (arrange: Arrange) => Arrange = (arrange) => arrange,
-): IArrangedProcessProvider =>
-  createProcessProvider()
-    .asArranged((arrange) =>
-      others(
-        arrange.withTimeSource(time).forCurrentProcess((current) => current.withFixedRun(run)),
-      ),
-    )
+): IArrangedCurrentProcessProvider =>
+  createCurrentProcessProvider()
+    .asArranged((arrange) => arrange.withTimeSource(time).withFixedRun(run))
     .create();
 
 /** Whether `promise` is settled once all that can happen has. */
@@ -36,34 +29,11 @@ async function isSettled(promise: Promise<unknown>): Promise<boolean> {
 }
 
 describe("the declaration of the current program", () => {
-  it("is needed for everything it does", async () => {
-    const { current, run } = createProcessProvider()
-      .asArranged((arrange) => arrange.forProcess("git", (git) => git.withFixedRun({})))
-      .create();
-    const message = /was not arranged: declare what it receives with forCurrentProcess/;
-    expect(() => current.args).toThrow(message);
-    await expect(current.input.read()).rejects.toThrow(message);
-    await expect(collect(current.input.streamRead())).rejects.toThrow(message);
-    await expect(current.output.write("a")).rejects.toThrow(message);
-    await expect(current.output.read()).rejects.toThrow(message);
-    await expect(current.waitForSignal("SIGINT")).rejects.toThrow(message);
-    await expect(current.waitForExit()).rejects.toThrow(message);
-    expect(() => current.onSignal("SIGINT", () => {})).toThrow(message);
-    expect(() => current.sendSignal("SIGINT")).toThrow(message);
-    expect(() => current.exit()).toThrow(message);
-    // The other programs don't need it.
-    expect(await run("git")).toEqual({ exitCode: 0, output: "", errorOutput: "" });
-  });
-
   it.each([
-    ["not a function", undefined, /forCurrentProcess\(\) takes a function/],
+    ["not a function", undefined, /asArranged\(\) takes a function/],
     ["nothing declared", (current: object) => current, /needs its function to declare something/],
   ])("refuses %s", (_what, configure, message) => {
-    expect(() =>
-      createProcessProvider().asArranged((arrange) =>
-        arrange.forCurrentProcess(configure as never),
-      ),
-    ).toThrow(message);
+    expect(() => createCurrentProcessProvider().asArranged(configure as never)).toThrow(message);
   });
 
   it.each([
@@ -81,45 +51,38 @@ describe("the declaration of the current program", () => {
   });
 
   it("is made once", () => {
-    expect(() =>
-      create({}, undefined, (arrange) =>
-        arrange.forCurrentProcess((current) => current.withFixedRun({})),
-      ),
-    ).toThrow("forCurrentProcess() was already called");
     const twice = (current: { withFixedRun(run: object): unknown }): unknown => {
       current.withFixedRun({});
       return current.withFixedRun({});
     };
-    expect(() =>
-      createProcessProvider().asArranged((arrange) => arrange.forCurrentProcess(twice as never)),
-    ).toThrow("The current program has only one run");
+    expect(() => createCurrentProcessProvider().asArranged(twice as never)).toThrow(
+      "The current program has only one run",
+    );
   });
 
   it("needs a time source for a delay", () => {
     const run = { eventSequence: [{ delay: { seconds: 1 } }] } as never;
     expect(() =>
-      createProcessProvider().asArranged((arrange) =>
-        arrange.forCurrentProcess((current) => current.withFixedRun(run)),
-      ),
+      createCurrentProcessProvider().asArranged((arrange) => arrange.withFixedRun(run)),
     ).toThrow("The run of the current program has a delay, which needs withTimeSource(time)");
   });
 
   it("starts again for each provider", async () => {
-    const builder = createProcessProvider().asArranged((arrange) =>
-      arrange.forCurrentProcess((current) => current.withFixedRun({ input: "a", args: ["b"] })),
+    const builder = createCurrentProcessProvider().asArranged((arrange) =>
+      arrange.withFixedRun({ input: "a", args: ["b"] }),
     );
-    for (const { current } of [builder.create(), builder.create()]) {
+    for (const current of [builder.create(), builder.create()]) {
       expect(await current.input.read()).toBe("a");
       expect(current.args).toEqual(["b"]);
       expect(current.args).toBe(current.args);
       expect(Object.isFrozen(current.args)).toBe(true);
     }
-    expect(create({}).current.args).toEqual([]);
+    expect(create({}).args).toEqual([]);
   });
 
   it("copies the input", async () => {
     const input = new Uint8Array([97]);
-    const { current } = create({ input });
+    const current = create({ input });
     input[0] = 98;
     expect(await current.input.read({ as: "bytes" })).toEqual(new Uint8Array([97]));
   });
@@ -127,17 +90,17 @@ describe("the declaration of the current program", () => {
 
 describe("the input of the current program", () => {
   it("is over at once without any", async () => {
-    expect(await create({}).current.input.read()).toBe("");
-    expect(await create({ input: "" }).current.input.read()).toBe("");
+    expect(await create({}).input.read()).toBe("");
+    expect(await create({ input: "" }).input.read()).toBe("");
   });
 
   it("is given in the format asked for", async () => {
-    expect(await collect(create({ input: "a\nb" }).current.input.streamRead())).toEqual(["a\nb"]);
-    const { input } = create({ input: "a\nb" }).current;
+    expect(await collect(create({ input: "a\nb" }).input.streamRead())).toEqual(["a\nb"]);
+    const { input } = create({ input: "a\nb" });
     expect(await collect(input.streamRead({ as: "bytes" }))).toEqual([
       new TextEncoder().encode("a\nb"),
     ]);
-    const lines = create({ input: "é\r\n\n\ufeffb\r" }).current.input.streamRead({ as: "lines" });
+    const lines = create({ input: "é\r\n\n\ufeffb\r" }).input.streamRead({ as: "lines" });
     expect(await collect(lines)).toEqual(["é", "", "\ufeffb"]);
     await expect(input.read({ as: "lines" } as never)).rejects.toThrow(
       'The option as must be "text" or "bytes", not "lines"',
@@ -150,12 +113,12 @@ describe("the input of the current program", () => {
 
   it("joins the pieces of a line", async () => {
     const eventSequence = [{ input: "on" }, { input: "" }, { input: "e\ntw" }, { input: "o" }];
-    const { input } = create({ eventSequence }).current;
+    const { input } = create({ eventSequence });
     expect(await collect(input.streamRead({ as: "lines" }))).toEqual(["one", "two"]);
   });
 
   it("is read by one at a time", async () => {
-    const { input } = create({ eventSequence: [{ signal: "SIGINT" }] }).current;
+    const { input } = create({ eventSequence: [{ signal: "SIGINT" }] });
     const reading = input.streamRead();
     const first = reading[Symbol.asyncIterator]().next();
     await expect(input.read()).rejects.toThrow("The input is already being read");
@@ -167,7 +130,7 @@ describe("the input of the current program", () => {
 
   it("keeps the start of a line that a disposed stream was reading", async () => {
     const time = new ManualTime();
-    const { current } = create(
+    const current = create(
       { eventSequence: [{ input: "a\nb" }, { delay: { seconds: 1 } }, { input: "c\n" }] },
       time,
     );
@@ -186,7 +149,7 @@ describe("the input of the current program", () => {
 
 describe("the outputs of the current program", () => {
   it("can be read back at any time, in both formats", async () => {
-    const { current } = create({});
+    const current = create({});
     expect(await current.output.read()).toBe("");
     await current.output.write("a");
     const bytes = new Uint8Array([98]);
@@ -203,10 +166,11 @@ describe("the outputs of the current program", () => {
   });
 
   it("can receive those of a started program, and go on", async () => {
-    const { current, run } = create({}, undefined, (arrange) =>
-      arrange.forProcess("git", (git) => git.withFixedRun({ output: "o", errorOutput: "e" })),
-    );
-    const { exitCode } = await run("git", [], {
+    const current = create({});
+    const git = createProcessProvider("git")
+      .asArranged((arrange) => arrange.withFixedRun({ output: "o", errorOutput: "e" }))
+      .create();
+    const { exitCode } = await git.run({
       output: { stream: current.output.streamWrite() },
       errorOutput: { stream: current.errorOutput.streamWrite() },
     });
@@ -217,7 +181,7 @@ describe("the outputs of the current program", () => {
   });
 
   it("have streams that end", async () => {
-    const { current } = create({});
+    const current = create({});
     const stream = current.output.streamWrite();
     await expect(stream.write(1 as never)).rejects.toThrow(TypeError);
     await stream[Symbol.asyncDispose]();
@@ -229,9 +193,7 @@ describe("the outputs of the current program", () => {
 
 describe("the end of the current program", () => {
   it("stops the code, and all it could still do", async () => {
-    const { current, run, streamRun } = create({ input: "a" }, undefined, (arrange) =>
-      arrange.forProcess("git", (git) => git.withFixedRun({})),
-    );
+    const current = create({ input: "a" });
     await current.output.write("before");
     let interruption: unknown;
     try {
@@ -256,9 +218,7 @@ describe("the end of the current program", () => {
     expect(thrown(() => current.exit(0))).toBe(interruption);
     expect(thrown(() => current.sendSignal("SIGKILL"))).toBe(interruption);
     expect(thrown(() => current.onSignal("SIGINT", () => {}))).toBe(interruption);
-    expect(thrown(() => streamRun("git"))).toBe(interruption);
     const reject = (promise: Promise<unknown>) => expect(promise).rejects.toBe(interruption);
-    await reject(run("git"));
     await reject(current.output.write("after"));
     await reject(current.input.read());
     await reject(current.waitForSignal("SIGINT"));
@@ -270,7 +230,7 @@ describe("the end of the current program", () => {
   });
 
   it("keeps the first exit code when a catch receives the interruption", async () => {
-    const { current } = create({});
+    const current = create({});
     const save = async (): Promise<void> => {
       try {
         current.exit(0);
@@ -285,7 +245,7 @@ describe("the end of the current program", () => {
   });
 
   it("interrupts what waits", async () => {
-    const { current } = create({ eventSequence: [{ delay: { seconds: 1 } }] });
+    const current = create({ eventSequence: [{ delay: { seconds: 1 } }] });
     const waiting = [current.input.read(), current.waitForSignal("SIGINT")];
     const outcomes = Promise.allSettled(waiting);
     expect(await isSettled(Promise.race(waiting))).toBe(false);
@@ -296,7 +256,7 @@ describe("the end of the current program", () => {
   });
 
   it("is waited for", async () => {
-    const { current } = create({});
+    const current = create({});
     const exit = current.waitForExit();
     expect(await isSettled(exit)).toBe(false);
     expect(() => current.exit()).toThrow(ProcessExitInterruption);
@@ -304,7 +264,7 @@ describe("the end of the current program", () => {
   });
 
   it.each([1.5, -1, "1", null, Number.NaN])("refuses the exit code %o", async (exitCode) => {
-    const { current } = create({});
+    const current = create({});
     expect(() => current.exit(exitCode as never)).toThrow(
       `The exit code must be a whole number, not ${typeof exitCode === "string" ? '"1"' : String(exitCode)}`,
     );
@@ -314,7 +274,7 @@ describe("the end of the current program", () => {
 
 describe("the signals of the current program", () => {
   it("wait until the code handles them, one event after the other", async () => {
-    const { current } = create({ eventSequence: [{ signal: "SIGHUP" }, { signal: "SIGINT" }] });
+    const current = create({ eventSequence: [{ signal: "SIGHUP" }, { signal: "SIGINT" }] });
     await settle();
     const handled: string[] = [];
     const handling = current.onSignal(["SIGINT", "SIGTERM"], (signal) => void handled.push(signal));
@@ -329,7 +289,7 @@ describe("the signals of the current program", () => {
   });
 
   it("call every handler, until one exits", async () => {
-    const { current } = create({});
+    const current = create({});
     const calls: string[] = [];
     current.onSignal(["SIGINT", "SIGINT"], (signal) => {
       calls.push(`first ${signal}`);
@@ -345,7 +305,7 @@ describe("the signals of the current program", () => {
   });
 
   it("can't be handled when it kills", async () => {
-    const { current } = create({});
+    const current = create({});
     current.onSignal(["SIGINT", "SIGTERM"], () => {});
     expect(() => current.sendSignal("SIGKILL")).toThrow(ProcessExitInterruption);
     expect(await current.waitForExit()).toEqual({ exitCode: 137 });
@@ -360,14 +320,14 @@ describe("the signals of the current program", () => {
     ],
     ["rejects", () => Promise.reject(new Error("no server"))],
   ])("end the program when a handler %s", async (_how, handler) => {
-    const { current } = create({ eventSequence: [{ signal: "SIGTERM" }] });
+    const current = create({ eventSequence: [{ signal: "SIGTERM" }] });
     current.onSignal("SIGTERM", handler);
     await expect(current.waitForExit()).rejects.toThrow("no server");
     await expect(current.output.write("a")).rejects.toThrow("no server");
   });
 
   it("are checked", async () => {
-    const { current } = create({});
+    const current = create({});
     const names = '"SIGTERM", "SIGINT", "SIGHUP", "SIGUSR1" or "SIGUSR2"';
     expect(() => current.onSignal("SIGKILL" as never, () => {})).toThrow(
       `A signal to handle must be ${names}, not "SIGKILL"`,
@@ -385,7 +345,7 @@ describe("the signals of the current program", () => {
 
 describe("the event sequence of the current program", () => {
   it("waits for what is printed, to give an answer", async () => {
-    const { current } = create({
+    const current = create({
       eventSequence: [
         { output: "name? " },
         { input: "bob\n" },
@@ -410,7 +370,7 @@ describe("the event sequence of the current program", () => {
   });
 
   it("refuses anything else", async () => {
-    const { current } = create({ eventSequence: [{ output: "a" }, { output: "bc" }] });
+    const current = create({ eventSequence: [{ output: "a" }, { output: "bc" }] });
     await current.output.write("ab");
     const message = 'The current program printed "bd", but its arranged run expects "bc"';
     await expect(current.output.write("d")).rejects.toThrow(message);
@@ -421,10 +381,7 @@ describe("the event sequence of the current program", () => {
 
   it("lets time pass", async () => {
     const time = new ManualTime();
-    const { current } = create(
-      { eventSequence: [{ delay: { minutes: 1 } }, { input: "late" }] },
-      time,
-    );
+    const current = create({ eventSequence: [{ delay: { minutes: 1 } }, { input: "late" }] }, time);
     const reading = current.input.read();
     await time.move(59);
     expect(await isSettled(reading)).toBe(false);
@@ -434,13 +391,11 @@ describe("the event sequence of the current program", () => {
 
   it("ends with the errors of the time source", async () => {
     const wait = vi.fn<() => Promise<void>>().mockRejectedValue(new Error("no clock"));
-    const { current } = createProcessProvider()
+    const current = createCurrentProcessProvider()
       .asArranged((arrange) =>
         arrange
           .withTimeSource({ scheduler: { timers: { wait } } })
-          .forCurrentProcess((program) =>
-            program.withFixedRun({ eventSequence: [{ delay: { seconds: 1 } }] }),
-          ),
+          .withFixedRun({ eventSequence: [{ delay: { seconds: 1 } }] }),
       )
       .create();
     await expect(current.waitForExit()).rejects.toThrow("no clock");

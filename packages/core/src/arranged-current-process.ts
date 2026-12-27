@@ -1,5 +1,8 @@
 import type { ArrangedCurrentHost } from "./arranged-current-host.ts";
-import type { IArrangedCurrentProcess, IArrangedCurrentProcessOutput } from "./arranged-types.ts";
+import type {
+  IArrangedCurrentProcessProvider,
+  IArrangedCurrentProcessOutput,
+} from "./arranged-types.ts";
 import { readAs } from "./content.ts";
 import type { OutputName } from "./current-host.ts";
 import { createCurrentProcess, createOutput } from "./current-process.ts";
@@ -15,7 +18,9 @@ const createReadableOutput = (
   }) as IArrangedCurrentProcessOutput;
 
 /** Our own program on `host`, with what a test reads back. */
-export const createArrangedCurrentProcess = (host: ArrangedCurrentHost): IArrangedCurrentProcess =>
+export const createArrangedCurrentProcess = (
+  host: ArrangedCurrentHost,
+): IArrangedCurrentProcessProvider =>
   createCurrentProcess(host, {
     output: createReadableOutput(host, "output"),
     errorOutput: createReadableOutput(host, "errorOutput"),

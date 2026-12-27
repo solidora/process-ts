@@ -3,12 +3,18 @@
  * or wait as it says, and never start a real one.
  * @module
  */
-export { createDeterministicProcessProvider as createProcessProvider } from "./deterministic-builder.ts";
+export {
+  createDeterministicCurrentProcessProvider as createCurrentProcessProvider,
+  createDeterministicProcessProvider as createProcessProvider,
+  createDeterministicProcessRunnerProvider as createProcessRunnerProvider,
+} from "./deterministic-builder.ts";
 export { ProcessExitInterruption } from "./exit-interruption.ts";
 export * from "./common.ts";
 export type {
-  IArrangedProcessProviderBuilder,
+  IArrangedProviderBuilder,
+  IDeterministicCurrentProcessProviderBuilder,
   IDeterministicProcessProviderBuilder,
+  IDeterministicProcessRunnerProviderBuilder,
 } from "./deterministic-builder.ts";
 export type * from "./arranged-types.ts";
 export type { ISequenceOptions, SequenceExhaustionBehavior } from "@solidora/core";

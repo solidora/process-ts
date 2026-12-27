@@ -40,6 +40,8 @@ export interface IProgramInput {
 export interface IStartedProgram {
   /** There if the request says `"fed"`. */
   readonly input: IProgramInput | undefined;
+  /** Whether it could be started, once known. Never rejects: `exit` tells why it couldn't. */
+  readonly started: Promise<boolean>;
   /**
    * The exit code, once every piece it printed was pushed.
    * Rejects with a `ProcessError` if the program couldn't be started.
@@ -60,12 +62,15 @@ export interface IProcessHost {
 /** Whether an output goes to a file. */
 export const isPath = (target: IPathTarget | IPieceSink): target is IPathTarget => "path" in target;
 
+const doNothing = (): void => {};
+
 /** The program that `error` prevented from starting. */
 export function neverStarted(error: unknown): IStartedProgram {
   return {
     input: undefined,
+    started: Promise.resolve(false),
     exit: Promise.reject(error as Error),
-    sendSignal: () => {},
-    terminate: () => {},
+    sendSignal: doNothing,
+    terminate: doNothing,
   };
 }

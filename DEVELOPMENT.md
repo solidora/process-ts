@@ -55,7 +55,9 @@ mode alone has goes in `native.test.ts` or `arranged.test.ts`.
 Both are hosts (`packages/core/src/host.ts`) that `launch.ts` drives: options, streams, aborts and
 errors are handled there once, and a host only starts programs.
 
-`current` is built the same way: `createCurrentProcess()` on a host (`current-host.ts`).
+`createProcessProvider()` and `createProcessRunnerProvider()` share all of it: the former only gives
+its program and arguments to each call. Our own program is built the same way:
+`createCurrentProcess()` on a host (`current-host.ts`).
 `current-contract.test.ts` runs the programs of `current-programs.ts` in an arranged run, and as
 real programs of their own.
 

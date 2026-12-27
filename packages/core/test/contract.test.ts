@@ -1,8 +1,13 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { createProcessProvider as createArranged } from "../src/deterministic.ts";
 import {
-  createProcessProvider as createNative,
+  createProcessProvider as createArrangedProcess,
+  createProcessRunnerProvider as createArranged,
+} from "../src/deterministic.ts";
+import {
+  createProcessProvider as createNativeProcess,
+  createProcessRunnerProvider as createNative,
   type IProcessProvider,
+  type IProcessRunnerProvider,
   type IProcessRunOptions,
 } from "../src/index.ts";
 import {
@@ -29,7 +34,7 @@ const PROGRAMS = {
 type Name = keyof typeof PROGRAMS;
 
 interface IPrograms {
-  readonly provider: IProcessProvider;
+  readonly provider: IProcessRunnerProvider;
   readonly call: (name: Name) => [program: string, args: string[]];
 }
 
@@ -219,7 +224,7 @@ describe.each([
 
   describe("streamRun", () => {
     it("gives the outputs line by line", async () => {
-      await using running = provider.streamRun(...call("greet"), { as: "lines" });
+      await using running = await provider.streamRun(...call("greet"), { as: "lines" });
 
       expect(await collect(running.output)).toEqual(["héllo", "world", "last"]);
       expect(await collect(running.errorOutput)).toEqual(["careful"]);
@@ -227,34 +232,34 @@ describe.each([
     });
 
     it("gives the outputs as text by default, or bytes", async () => {
-      await using asText = provider.streamRun(...call("greet"));
-      await using asBytes = provider.streamRun(...call("greet"), { as: "bytes" });
+      await using asText = await provider.streamRun(...call("greet"));
+      await using asBytes = await provider.streamRun(...call("greet"), { as: "bytes" });
 
       expect((await collect(asText.output)).join("")).toBe("héllo\nworld\r\nlast");
       expect(Buffer.concat(await collect(asBytes.output)).toString()).toBe("héllo\nworld\r\nlast");
     });
 
     it("never cuts a character in two, and gives invalid ones as U+FFFD", async () => {
-      await using running = provider.streamRun(...call("cut"));
+      await using running = await provider.streamRun(...call("cut"));
 
       expect((await collect(running.output)).join("|")).toBe("a|é|\uFFFD");
     });
 
     it("gives lines that span several pieces", async () => {
-      await using running = provider.streamRun(...call("lines"), { as: "lines" });
+      await using running = await provider.streamRun(...call("lines"), { as: "lines" });
 
       expect(await collect(running.output)).toEqual(["one", "", "two", "end"]);
     });
 
     it("waits for the end without its outputs being read, then still gives them", async () => {
-      await using running = provider.streamRun(...call("greet"));
+      await using running = await provider.streamRun(...call("greet"));
 
       expect(await running.waitForExit()).toEqual({ exitCode: 0 });
       expect((await collect(running.errorOutput)).join("")).toBe("careful");
     });
 
     it("gives each output once", async () => {
-      await using running = provider.streamRun(...call("greet"));
+      await using running = await provider.streamRun(...call("greet"));
       await collect(running.output);
 
       await expect(collect(running.output)).rejects.toThrow(
@@ -264,7 +269,7 @@ describe.each([
 
     it("has no output that goes elsewhere", async () => {
       const stream = new RecordingStream();
-      await using running = provider.streamRun(...call("greet"), { output: { stream } });
+      await using running = await provider.streamRun(...call("greet"), { output: { stream } });
 
       expect(running).not.toHaveProperty("output");
       expect((await collect(running.errorOutput)).join("")).toBe("careful");
@@ -273,7 +278,7 @@ describe.each([
     });
 
     it("terminates the program it disposes of, while a loop reads it", async () => {
-      const running = provider.streamRun(...call("serve"));
+      const running = await provider.streamRun(...call("serve"));
       const pieces: string[] = [];
       for await (const piece of running.output) {
         pieces.push(piece);
@@ -287,7 +292,7 @@ describe.each([
     });
 
     it("forgets the outputs that nobody read, once it is disposed of", async () => {
-      const running = provider.streamRun(...call("greet"));
+      const running = await provider.streamRun(...call("greet"));
       await running.waitForExit();
       await running.dispose();
 
@@ -296,7 +301,7 @@ describe.each([
     });
 
     it("sends signals", async () => {
-      await using running = provider.streamRun(...call("reload"));
+      await using running = await provider.streamRun(...call("reload"));
       const pieces: string[] = [];
       for await (const piece of running.output) {
         pieces.push(piece);
@@ -309,7 +314,7 @@ describe.each([
     });
 
     it("ends a program that expects no such signal", async () => {
-      await using running = provider.streamRun(...call("serve"));
+      await using running = await provider.streamRun(...call("serve"));
       for await (const _ of running.output) running.sendSignal("SIGINT");
 
       expect(await running.waitForExit()).toEqual({ exitCode: 130 });
@@ -320,7 +325,7 @@ describe.each([
         await new Promise(() => {});
         yield "";
       })();
-      await using running = provider.streamRun(...call("serve"), { input: { stream } });
+      await using running = await provider.streamRun(...call("serve"), { input: { stream } });
       for await (const _ of running.output) running.sendSignal("SIGTERM");
 
       expect(await running.waitForExit()).toEqual({ exitCode: 143 });
@@ -328,7 +333,7 @@ describe.each([
 
     it("throws the reason of its signal from its loops and waitForExit", async () => {
       const controller = new AbortController();
-      const running = provider.streamRun(...call("serve"), { signal: controller.signal });
+      const running = await provider.streamRun(...call("serve"), { signal: controller.signal });
       const loop = async (): Promise<void> => {
         for await (const _ of running.output) controller.abort(new Error("too slow"));
       };
@@ -339,16 +344,14 @@ describe.each([
     });
   });
 
-  it("has nothing to end when its signal was already aborted", async () => {
-    const running = provider.streamRun(...call("serve"), { signal: AbortSignal.abort("late") });
-    running.sendSignal("SIGINT");
-    await running.dispose();
+  it("is not started when its signal was already aborted", async () => {
+    const signal = AbortSignal.abort("late");
 
-    await expect(running.waitForExit()).rejects.toBe("late");
+    await expect(provider.streamRun(...call("serve"), { signal })).rejects.toBe("late");
   });
 
   it("disposes of an output that nobody read", async () => {
-    await using running = provider.streamRun(...call("greet"));
+    await using running = await provider.streamRun(...call("greet"));
     await running.output.dispose();
 
     await expect(collect(running.output)).rejects.toThrow(
@@ -358,7 +361,7 @@ describe.each([
   });
 
   it("disposes of an output while it is read", async () => {
-    await using running = provider.streamRun(...call("serve"));
+    await using running = await provider.streamRun(...call("serve"));
     let pieces = 0;
     for await (const _ of running.output) {
       pieces++;
@@ -369,7 +372,7 @@ describe.each([
   });
 
   it("ends a loop that waits for the output disposed of", async () => {
-    await using running = provider.streamRun(...call("serve"));
+    await using running = await provider.streamRun(...call("serve"));
     const loop = running.output[Symbol.asyncIterator]();
     await loop.next();
     const waiting = loop.next();
@@ -428,15 +431,107 @@ describe.each([
     expect((error as Error).message).toContain(message);
   });
 
-  it("throws from streamRun itself for a call that makes no sense", () => {
-    expect(() => provider.streamRun("")).toThrow(TypeError);
+  it("throws from streamRun too for a call that makes no sense", async () => {
+    await expect(provider.streamRun("")).rejects.toThrow(TypeError);
   });
 
   it("refuses to send what isn't a signal", async () => {
-    await using running = provider.streamRun(...call("serve"));
+    await using running = await provider.streamRun(...call("serve"));
 
     expect(() => running.sendSignal("SIGSTOP" as "SIGTERM")).toThrow(
       'The signal must be "SIGTERM", "SIGKILL", "SIGINT", "SIGHUP", "SIGUSR1" or "SIGUSR2", not "SIGSTOP"',
     );
+  });
+});
+
+const PRINT_ARGS = script(
+  "process.stdout.write(process.argv.slice(1).join())",
+  "--",
+  "--port",
+  "80",
+);
+
+describe.each<[string, () => IProcessProvider]>([
+  ["native", () => createNativeProcess(NODE, PRINT_ARGS).asNative().create()],
+  [
+    "arranged",
+    () =>
+      createArrangedProcess(NODE, PRINT_ARGS)
+        .asArranged((arrange) => arrange.withFixedRun({ output: "--port,80" }))
+        .create(),
+  ],
+])("one program already configured, %s", (_mode, create) => {
+  const process = create();
+
+  it("tells its program and its arguments", () => {
+    expect(process.program).toBe(NODE);
+    expect(process.args).toEqual(PRINT_ARGS);
+    expect(Object.isFrozen(process)).toBe(true);
+    expect(Object.isFrozen(process.args)).toBe(true);
+  });
+
+  it("runs with them, each time", async () => {
+    const expected = { exitCode: 0, output: "--port,80", errorOutput: "" };
+
+    expect(await process.run()).toEqual(expected);
+    expect(await process.run({ as: "text" })).toEqual(expected);
+  });
+
+  it("can be followed, with the options of a call", async () => {
+    const stream = new RecordingStream();
+    await using running = await process.streamRun({ as: "lines", errorOutput: { stream } });
+
+    expect(await collect(running.output)).toEqual(["--port,80"]);
+    expect(await running.waitForExit()).toEqual({ exitCode: 0 });
+    expect(stream.disposals).toBe(1);
+  });
+
+  it.each<[string, unknown]>([
+    ["The options must be an object, not null", null],
+    ["The arguments are given to createProcessProvider(), not to each call", ["--port", "81"]],
+    [
+      "The currentDirectory is given to createProcessProvider(), not to each call",
+      { currentDirectory: "/" },
+    ],
+    [
+      "The environmentVariables is given to createProcessProvider(), not to each call",
+      { environmentVariables: {} },
+    ],
+    ["The option signal must be an AbortSignal", { signal: {} }],
+  ])("throws a TypeError: %s", async (message, options) => {
+    const calls = [process.run, process.streamRun] as ((options: unknown) => Promise<unknown>)[];
+    for (const call of calls) {
+      const error: unknown = await call(options).catch((thrown: unknown) => thrown);
+      expect(error).toBeInstanceOf(TypeError);
+      expect((error as Error).message).toContain(message);
+    }
+  });
+});
+
+describe.each([
+  ["native", createNativeProcess],
+  ["arranged", createArrangedProcess],
+])("the declaration of one program, %s", (_mode, create) => {
+  it.each<[string, unknown[]]>([
+    ["The program must be a string that isn't empty", [""]],
+    ["The arguments must be an array of strings", ["a", "b"]],
+    ["The arguments must be strings, not 42", ["a", [42]]],
+  ])("throws a TypeError: %s", (message, args) => {
+    const declare = (): unknown => (create as (...args: unknown[]) => unknown)(...args);
+
+    expect(declare).toThrow(TypeError);
+    expect(declare).toThrow(message);
+  });
+
+  it("copies the arguments", () => {
+    const args = ["a"];
+    const builder = create("tool", args);
+    args.push("b");
+    const provider =
+      "asNative" in builder
+        ? builder.asNative().create()
+        : builder.asArranged((arrange) => arrange.withFixedRun({})).create();
+
+    expect(provider.args).toEqual(["a"]);
   });
 });
