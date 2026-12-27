@@ -1,0 +1,13 @@
+{
+  "name": "process-playground",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "npm run native && npm run deterministic",
+    "native": "node native.ts",
+    "deterministic": "node deterministic.ts"
+  },
+  "dependencies": {
+    "@solidora/process": "^0.1.0"
+  }
+}

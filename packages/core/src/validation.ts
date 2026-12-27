@@ -1,3 +1,35 @@
+import type { HandleableSignal } from "./current-types.ts";
+import type { ProcessFormat, ProcessSignal, ProcessStreamFormat } from "./types.ts";
+
+/** Every format of a whole content. */
+export const FORMATS: readonly ProcessFormat[] = Object.freeze(["text", "bytes"]);
+
+/** Every format of a content given piece by piece. */
+export const STREAM_FORMATS: readonly ProcessStreamFormat[] = Object.freeze([
+  "text",
+  "bytes",
+  "lines",
+]);
+
+/** Every signal that a program can handle. */
+export const HANDLEABLE_SIGNALS: readonly HandleableSignal[] = Object.freeze([
+  "SIGTERM",
+  "SIGINT",
+  "SIGHUP",
+  "SIGUSR1",
+  "SIGUSR2",
+]);
+
+/** Every signal that can be sent. */
+export const SIGNALS: readonly ProcessSignal[] = Object.freeze([
+  "SIGTERM",
+  "SIGKILL",
+  "SIGINT",
+  "SIGHUP",
+  "SIGUSR1",
+  "SIGUSR2",
+]);
+
 export const describe = (value: unknown): string =>
   typeof value === "string" ? JSON.stringify(value) : String(value);
 
@@ -29,6 +61,28 @@ export function assertObject(what: string, value: unknown): asserts value is obj
   if (typeof value !== "object" || value === null) {
     throw new TypeError(`${what} must be an object, not ${describe(value)}`);
   }
+}
+
+/** @throws {TypeError} If `value` is not a whole number, 0 or more. */
+export function assertExitCode(what: string, value: unknown): asserts value is number {
+  if (!Number.isInteger(value) || (value as number) < 0) {
+    throw new TypeError(`${what} must be a whole number, not ${describe(value)}`);
+  }
+}
+
+/**
+ * The option `as`, `"text"` by default.
+ * @throws {TypeError} If `options` is not an object, or its `as` is not one of `formats`.
+ */
+export function readFormat<TFormat extends ProcessStreamFormat>(
+  options: unknown,
+  formats: readonly (TFormat | "text")[],
+): TFormat | "text" {
+  if (options === undefined) return "text";
+  assertObject("The options", options);
+  const { as = "text" } = options as { readonly as?: unknown };
+  assertOneOf("The option as", as, formats);
+  return as;
 }
 
 /** Whether `value` has the methods `names`. */

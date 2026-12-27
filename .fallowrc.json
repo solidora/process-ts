@@ -1,5 +1,6 @@
 {
   "$schema": "./node_modules/fallow/schema.json",
+  "ignorePatterns": ["playground/**"],
   "ignoreDependencies": ["@solidora/core"],
   "health": {
     "maxCrap": 6,

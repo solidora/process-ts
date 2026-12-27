@@ -154,3 +154,8 @@ jobs:
     # The built packages on the oldest Node, Bun and Deno their engines field supports.
     needs: build
     uses: solidora/_workflows/.github/workflows/ts-runtime-floor.yml@main
+
+  # Needs no build: the playground installs the published packages, like its visitors.
+  playground:
+    name: "[shared] Check the playground"
+    uses: solidora/_workflows/.github/workflows/ts-playground.yml@main

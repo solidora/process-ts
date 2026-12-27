@@ -1,5 +1,6 @@
 # @solidora/process
 
+[![Open in StackBlitz](https://developer.stackblitz.com/img/open_in_stackblitz_small.svg)](https://stackblitz.com/github/solidora/process-ts/tree/main/playground)
 [![CodSpeed](https://img.shields.io/endpoint?url=https://codspeed.io/badge.json)](https://app.codspeed.io/solidora/process-ts?utm_source=badge)
 
 ## Solid processes. Own run. Better tests.
@@ -13,7 +14,7 @@
   </a>
 </p>
 
-Injectable processes for TypeScript and JavaScript: run programs, stream their output and send them signals, through an `IProcessProvider`.  
+Injectable processes for TypeScript and JavaScript: run programs, stream their output, send them signals, and read, print or exit in your own, through an `IProcessProvider`.  
 Swap in a deterministic provider when tests need programs that answer, fail or hang on demand.
 
 **`@solidora/process` is still in a PRE-MAJOR version and subject to BREAKING CHANGES!**

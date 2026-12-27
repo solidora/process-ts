@@ -1,4 +1,5 @@
 import type { ProcessFormat, ProcessStreamFormat } from "./types.ts";
+import { describe } from "./validation.ts";
 
 /** The bytes of `content`: text encoded as UTF-8, or the bytes themselves. */
 export function encode(what: string, content: unknown): Uint8Array {
@@ -10,6 +11,17 @@ export function encode(what: string, content: unknown): Uint8Array {
 /** Decodes a whole UTF-8 content, keeping a byte order mark as Node does. */
 export const decode = (bytes: Uint8Array): string =>
   new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
+
+/** Whether `bytes` begins with `start`. */
+export const startsWith = (bytes: Uint8Array, start: Uint8Array): boolean =>
+  start.every((byte, index) => byte === bytes[index]);
+
+/** Whether both have the same bytes. */
+export const isSame = (one: Uint8Array, other: Uint8Array): boolean =>
+  one.length === other.length && startsWith(one, other);
+
+/** `bytes` as text, for a message. */
+export const quote = (bytes: Uint8Array): string => describe(decode(bytes));
 
 /** One array holding all of `pieces`, in order. */
 export function concat(pieces: readonly Uint8Array[]): Uint8Array {
@@ -38,7 +50,9 @@ async function* textPieces(pieces: AsyncIterable<Uint8Array>): AsyncGenerator<st
   if (end !== "") yield end;
 }
 
-const withoutReturn = (line: string): string => (line.endsWith("\r") ? line.slice(0, -1) : line);
+/** `line` without the `\r` of a `\r\n`. */
+export const withoutReturn = (line: string): string =>
+  line.endsWith("\r") ? line.slice(0, -1) : line;
 
 async function* lines(pieces: AsyncIterable<Uint8Array>): AsyncGenerator<string> {
   // Pieces of the current line, joined once: one line may span many pieces.

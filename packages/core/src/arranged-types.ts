@@ -1,7 +1,13 @@
 import type { ISequenceOptions } from "@solidora/core";
 import type { ProcessErrorReason } from "./errors.ts";
+import type {
+  HandleableSignal,
+  ICurrentProcess,
+  ICurrentProcessOutput,
+  IReadOptions,
+} from "./current-types.ts";
 import type { IDisposableStream, IWritableStream, OneOf } from "./streams.ts";
-import type { ProcessContent, ProcessSignal } from "./types.ts";
+import type { IProcessExit, IProcessProvider, ProcessContent, ProcessFormats } from "./types.ts";
 
 /** A duration, as `@solidora/time` takes them: its parts add up. */
 export interface IProcessDuration {
@@ -27,7 +33,7 @@ export interface IInputEvent {
  */
 export interface ISignalEvent {
   /** Any but `"SIGKILL"`, which a program never sees. */
-  readonly signal: Exclude<ProcessSignal, "SIGKILL">;
+  readonly signal: HandleableSignal;
 }
 
 /** Lets time pass, as the time source says. */
@@ -135,6 +141,85 @@ export interface IFixedArrangedRunsOptions<
   withFixedRun(run: ArrangedRun<TEvent>): IFixedArrangedRunsOptions<TEvent>;
 }
 
+/** What all runs of our own program have in common. */
+export interface ICurrentRunBase {
+  /** What `current.args` gives. Default: none. */
+  readonly args?: readonly string[];
+}
+
+/** Everything our own program reads is there from the start. */
+export interface IWholeCurrentRun extends ICurrentRunBase {
+  /** The whole input. Default: nothing. */
+  readonly input?: ProcessContent;
+  /** Tells the order of what happens instead: not with `input`. */
+  readonly eventSequence?: never;
+}
+
+/**
+ * What happens to our own program, in order. Each event is the other end of the one of a started
+ * program: an `input` comes, and waits until it is read. A `signal` comes, once the code handles
+ * it. An `output` or an `errorOutput` waits until exactly this is printed, even in several pieces:
+ * anything else throws. After the last one, the input ends.
+ */
+export interface ISequencedCurrentRun<TEvent = ProcessEvent> extends ICurrentRunBase {
+  /** One thing per event. */
+  readonly eventSequence: readonly TEvent[];
+  /** An event instead. */
+  readonly input?: never;
+}
+
+/** What our own program receives. What it prints and its exit code come from the code under test. */
+export type CurrentRun<TEvent = ProcessEvent> = IWholeCurrentRun | ISequencedCurrentRun<TEvent>;
+
+declare const currentRunState: unique symbol;
+
+/** What our own program receives, to declare. */
+export interface ICurrentRunOptions<TEvent = ProcessEvent> {
+  /** Type-only mark: declaring nothing doesn't compile. */
+  readonly [currentRunState]?: "none";
+  /**
+   * The run of our own program. A provider has only one: create another provider for another run.
+   * @throws {TypeError} If `run` is invalid.
+   */
+  withFixedRun(run: CurrentRun<TEvent>): IDeclaredCurrentRunOptions;
+}
+
+/** What our own program receives is declared: nothing more to add. */
+export interface IDeclaredCurrentRunOptions {
+  /** Type-only mark. */
+  readonly [currentRunState]?: "declared";
+}
+
+/** Where our own program prints, which a test can read back. */
+export interface IArrangedCurrentProcessOutput extends ICurrentProcessOutput {
+  /** Everything printed so far, even after the end of the program. */
+  readonly read: <TFormat extends keyof ProcessFormats = "text">(
+    options?: IReadOptions<TFormat>,
+  ) => Promise<ProcessFormats[TFormat]>;
+}
+
+/** Our own program in a test, which can read what the code did. */
+export interface IArrangedCurrentProcess extends ICurrentProcess {
+  /** Where it prints. */
+  readonly output: IArrangedCurrentProcessOutput;
+  /** Where it prints errors and warnings. */
+  readonly errorOutput: IArrangedCurrentProcessOutput;
+  /**
+   * Waits for `exit()`, or for a signal that nothing handles. Code that simply returns doesn't end
+   * the program. Every call gives the same answer.
+   */
+  readonly waitForExit: () => Promise<IProcessExit>;
+}
+
+/** Runs the programs that a test declares, and is itself in the one it declares. */
+export interface IArrangedProcessProvider extends IProcessProvider {
+  /**
+   * Our own program. Using it throws if `forCurrentProcess()` wasn't called. After its end, the code
+   * can do nothing more with the provider: everything throws the `ProcessExitInterruption` again.
+   */
+  readonly current: IArrangedCurrentProcess;
+}
+
 /** What a `path` needs in tests, such as an arranged provider of `@solidora/filesystem`. */
 export interface IProcessFilesystem {
   /** The operations on files. */
@@ -178,6 +263,16 @@ export interface IArrangedProcessOptions<TEvent = ProcessEvent> {
     configure: (runs: IArrangedRunsOptions<TEvent>) => IDeclaredArrangedRunsOptions,
   ): IArrangedProcessOptions<TEvent>;
   /**
+   * Declares what our own program receives, e.g.
+   * `forCurrentProcess((current) => current.withFixedRun({ input: "yes" }))`. Without it, using
+   * `current` throws.
+   * @throws {TypeError} If it was already called, or `configure` is not a function declaring what
+   * the program receives.
+   */
+  forCurrentProcess(
+    configure: (current: ICurrentRunOptions<TEvent>) => IDeclaredCurrentRunOptions,
+  ): IArrangedProcessOptions<TEvent>;
+  /**
    * Where every `path` is read and written. Without it, a call with a `path` throws. The last call
    * wins.
    * @throws {TypeError} If `filesystem` has no `file.streamRead` and `file.streamWrite`.
@@ -185,7 +280,7 @@ export interface IArrangedProcessOptions<TEvent = ProcessEvent> {
   withFilesystemSource(filesystem: IProcessFilesystem): IArrangedProcessOptions<TEvent>;
   /**
    * What makes every `delay` pass: the test moves its clock. To be called before the
-   * `forProcess()` that use a `delay`, which don't compile otherwise. The last call wins.
+   * `forProcess()` and `forCurrentProcess()` that use a `delay`, which don't compile otherwise. The last call wins.
    * @throws {TypeError} If `time` has no `scheduler.timers.wait`.
    */
   withTimeSource(time: IProcessTimeSource): IArrangedProcessOptions<TimedProcessEvent>;

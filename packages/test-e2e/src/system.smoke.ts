@@ -69,9 +69,33 @@ async function checkPrograms(): Promise<void> {
   await failed.dispose();
 }
 
+// Not the end of the input nor exit(): this program is also the one that runs the tests.
+async function checkCurrentProgram(): Promise<void> {
+  const { current } = createProcessProvider().asNative().create();
+  check(Array.isArray(current.args), "arguments");
+  await current.output.write("");
+  await current.errorOutput.streamWrite().write(new Uint8Array());
+
+  const input = current.input.streamRead({ as: "lines" });
+  const first = input[Symbol.asyncIterator]().next();
+  await input.dispose();
+  await first;
+
+  const handled: string[] = [];
+  const handling = current.onSignal(["SIGHUP", "SIGUSR2"], (signal) => void handled.push(signal));
+  const waiting = current.waitForSignal("SIGHUP");
+  current.sendSignal("SIGHUP");
+  check((await waiting) === "SIGHUP", "signal waited for");
+  handling.dispose();
+  check(handled.join() === "SIGHUP", `signals handled: got ${handled.join()}`);
+}
+
 export const done: Promise<void> = scenario({
   "every operation works, or create() says why not": async () => {
     if (hasProcesses) await checkPrograms();
     else checkThrows(() => createProcessProvider().asNative().create(), TypeError, "create()");
+  },
+  "our own program reads, prints and handles signals": async () => {
+    if (hasProcesses) await checkCurrentProgram();
   },
 });

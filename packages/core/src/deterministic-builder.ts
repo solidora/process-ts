@@ -1,19 +1,28 @@
+import { ArrangedCurrentHost } from "./arranged-current-host.ts";
 import { ArrangedHost } from "./arranged-host.ts";
+import { createArrangedCurrentProcess } from "./arranged-current-process.ts";
 import type { IArrangedSources } from "./arranged-program.ts";
-import { hasDelay, type ProgramPlan, readPlan } from "./arranged-runs.ts";
+import {
+  hasDelay,
+  hasDelayEvent,
+  type ICurrentRun,
+  type ProgramPlan,
+  readCurrentPlan,
+  readPlan,
+} from "./arranged-runs.ts";
 import type {
   IArrangedProcessOptions,
+  IArrangedProcessProvider,
   IProcessFilesystem,
   IProcessTimeSource,
 } from "./arranged-types.ts";
 import { createProvider } from "./process-provider.ts";
-import type { IProcessProvider } from "./types.ts";
 import { assertName, configureWith, describe, hasMethods } from "./validation.ts";
 
 /** Builds an arranged process provider. */
 export interface IArrangedProcessProviderBuilder {
   /** Builds the process provider. Each one starts at the first run of every sequence. */
-  create(): IProcessProvider;
+  create(): IArrangedProcessProvider;
 }
 
 /** Starts building a deterministic process provider: pick the mode first. */
@@ -34,6 +43,7 @@ const EXAMPLE =
 
 class ArrangedProcessOptions implements IArrangedSources {
   readonly plans: Map<string, ProgramPlan> = new Map();
+  currentRun: ICurrentRun | undefined;
   filesystem: IProcessFilesystem | undefined;
   time: IProcessTimeSource | undefined;
 
@@ -44,6 +54,23 @@ class ArrangedProcessOptions implements IArrangedSources {
     }
     this.plans.set(program, readPlan(configure));
     return this;
+  }
+
+  forCurrentProcess(configure: unknown): this {
+    if (this.currentRun !== undefined) {
+      throw new TypeError("forCurrentProcess() was already called");
+    }
+    this.currentRun = readCurrentPlan(configure);
+    return this;
+  }
+
+  /** Whose run has a delay, if any has. */
+  findDelayed(): string | undefined {
+    if (this.currentRun !== undefined && hasDelayEvent(this.currentRun)) {
+      return "the current program";
+    }
+    const delayed = [...this.plans].find(([, plan]) => hasDelay(plan));
+    return delayed && describe(delayed[0]);
   }
 
   withFilesystemSource(filesystem: IProcessFilesystem): this {
@@ -71,15 +98,19 @@ export function createDeterministicProcessProvider(): IDeterministicProcessProvi
     asArranged(configure) {
       const options = new ArrangedProcessOptions();
       configureWith("asArranged", configure, options, EXAMPLE);
-      const { filesystem, time } = options;
+      const { currentRun, filesystem, time } = options;
       const plans = new Map(options.plans);
-      const late = [...plans].find(([, plan]) => hasDelay(plan));
-      if (time === undefined && late !== undefined) {
-        throw new TypeError(
-          `The run of ${describe(late[0])} has a delay, which needs withTimeSource(time)`,
-        );
+      const delayed = options.findDelayed();
+      if (time === undefined && delayed !== undefined) {
+        throw new TypeError(`The run of ${delayed} has a delay, which needs withTimeSource(time)`);
       }
-      return { create: () => createProvider(new ArrangedHost(plans, { filesystem, time })) };
+      return {
+        create: () => {
+          const current = new ArrangedCurrentHost(currentRun, time);
+          const host = new ArrangedHost(plans, { filesystem, time }, () => current.assertNotOver());
+          return createProvider(host, createArrangedCurrentProcess(current));
+        },
+      };
     },
   };
 }

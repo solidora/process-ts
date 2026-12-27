@@ -1,3 +1,4 @@
+import type { ICurrentProcess } from "./current-types.ts";
 import type { IAsyncDisposable, IDisposableStream, IWritableStream, OneOf } from "./streams.ts";
 
 /** What a program reads or prints. Text is UTF-8. */
@@ -221,4 +222,7 @@ export interface IProcessStreamRunner {
 }
 
 /** Runs programs: the same operations in every mode. */
-export interface IProcessProvider extends IProcessRunner, IProcessStreamRunner {}
+export interface IProcessProvider extends IProcessRunner, IProcessStreamRunner {
+  /** Our own program: what it reads, prints and receives, and its end. */
+  readonly current: ICurrentProcess;
+}
