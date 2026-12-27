@@ -16,10 +16,7 @@
 The system's programs in production, only the programs you declare in tests.  
 ESM and CommonJS, for Node, Deno and Bun. The deterministic provider also runs in browsers and Workers.
 
-**`@solidora/process` is still in a PRE-MAJOR version and subject to BREAKING CHANGES; use it with caution!**
-
-> [!IMPORTANT]
-> An output sent to a file **appends** to an existing one unless you say otherwise, so that losing content is always explicit: replace it with `whenExists: "replace"`.
+**`@solidora/process` is still in a PRE-MAJOR version and subject to BREAKING CHANGES!**
 
 ## Philosophy
 
@@ -289,6 +286,11 @@ current.exit(exitCode);
 ## Compatibility
 
 [See compatibility](https://solidora.github.io/typescript/#compatibility)
+
+## Notes
+
+> [!IMPORTANT]
+> An output sent to a file **appends** to an existing one unless you say otherwise, so that losing content is always explicit: replace it with `whenExists: "replace"`.
 
 ## License
 
