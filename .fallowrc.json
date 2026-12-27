@@ -2,7 +2,11 @@
   "$schema": "./node_modules/fallow/schema.json",
   "ignorePatterns": ["playground/**"],
   "ignoreDependencies": ["@solidora/core"],
+  "mutation": {
+    "cacheKey": "code"
+  },
   "health": {
+    "coverage": "coverage/coverage-final.json",
     "maxCrap": 6,
     "thresholdOverrides": [
       {

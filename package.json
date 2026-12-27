@@ -11,13 +11,13 @@
     "build": "vp run -r build",
     "clean": "rimraf -g node_modules packages/*/dist packages/*/node_modules coverage/* reports/mutation",
     "test": "vp test",
-    "fallow": "fallow --coverage coverage/coverage-final.json"
+    "fallow": "fallow --fail-on-findings"
   },
   "devDependencies": {
     "@codspeed/vitest-plugin": "6.1.1",
     "@types/node": "26.6.12",
     "@vitest/coverage-v8": "5.1.2",
-    "fallow": "^4.0.1",
+    "fallow": "^4.1.0",
     "rimraf": "^6.1.4",
     "typescript": "^7.0.2",
     "vite-plus": "catalog:",
