@@ -135,6 +135,12 @@ const toStdio = (input: IStartRequest["input"], files: Partial<NativeFiles>): St
 const canGiveFiles = ({ bun = "", deno = "" }: INodeModules["process"]["versions"]): boolean =>
   !deno.startsWith("1.") && !bun.startsWith("1.1.");
 
+/** By its path: Deno 1 can't read a descriptor either. Whole in memory, only there. */
+function feedFile({ input }: IStartedProgram, fs: INodeModules["fs"], path: string): void {
+  void input?.write(fs.readFileSync(path));
+  input?.end();
+}
+
 /** Runs the programs of the system. */
 export class NativeHost implements IProcessHost {
   readonly #node: INodeModules;
@@ -198,11 +204,7 @@ export class NativeHost implements IProcessHost {
       },
       {},
     );
-    if (typeof request.input === "object") {
-      // By its path: Deno 1 can't read a descriptor either. Whole in memory, only there.
-      void program.input?.write(fs.readFileSync(request.input.path));
-      program.input?.end();
-    }
+    if (typeof request.input === "object") feedFile(program, fs, request.input.path);
     return program;
   }
 }
