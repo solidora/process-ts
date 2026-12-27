@@ -2,11 +2,11 @@ import { type IOpenFiles, openFiles } from "./arranged-files.ts";
 import { ArrangedInput } from "./arranged-input.ts";
 import type { IRun, RunEvent } from "./arranged-runs.ts";
 import type { IProcessDuration, IProcessFilesystem, IProcessTimeSource } from "./arranged-types.ts";
-import { concat, decode } from "./content.ts";
+import { concat, isSame, quote, startsWith } from "./content.ts";
 import { ProcessError, type ProcessErrorReason } from "./errors.ts";
 import { feed } from "./feed.ts";
 import type { IPieceSink, IProgramInput, IStartedProgram, IStartRequest } from "./host.ts";
-import { SignalInbox } from "./signal-inbox.ts";
+import { exitCodeOf, SignalInbox } from "./signal-inbox.ts";
 import { unlessAborted } from "./streams.ts";
 import type { ProcessSignal } from "./types.ts";
 import { describe } from "./validation.ts";
@@ -23,29 +23,11 @@ export interface IArrangedSources {
 /** What a call does: one of these runs, the preferred one first, or a failure to start. */
 export type ArrangedOutcome = readonly IRun[] | ProcessErrorReason;
 
-/** The numbers of the signals on Linux: the first ones are the same everywhere. */
-const SIGNAL_NUMBERS: Readonly<Record<ProcessSignal, number>> = {
-  SIGHUP: 1,
-  SIGINT: 2,
-  SIGKILL: 9,
-  SIGTERM: 15,
-  SIGUSR1: 10,
-  SIGUSR2: 12,
-};
-
 /** What a program gets between SIGTERM and SIGKILL. */
 const KILL_DELAY: IProcessDuration = { seconds: 5 };
 
 const awaitedBy = (run: IRun): ProcessSignal[] =>
   run.events.flatMap((event) => (event.kind === "signal" ? [event.signal] : []));
-
-const startsWith = (bytes: Uint8Array, start: Uint8Array): boolean =>
-  start.every((byte, index) => byte === bytes[index]);
-
-const isSame = (one: Uint8Array, other: Uint8Array): boolean =>
-  one.length === other.length && startsWith(one, other);
-
-const quote = (bytes: Uint8Array): string => describe(decode(bytes));
 
 /** The first of `candidates` that expects `input`. */
 function matchInput(program: string, candidates: readonly IRun[], input: Uint8Array): IRun {
@@ -99,7 +81,7 @@ export class ArrangedProgram implements IStartedProgram {
 
   #kill(signal: ProcessSignal): void {
     if (this.#ended.signal.aborted) return;
-    this.#killedWith = 128 + SIGNAL_NUMBERS[signal];
+    this.#killedWith = exitCodeOf(signal);
     this.#end();
   }
 

@@ -4,6 +4,7 @@
  * @module
  */
 export { createDeterministicProcessProvider as createProcessProvider } from "./deterministic-builder.ts";
+export { ProcessExitInterruption } from "./exit-interruption.ts";
 export * from "./common.ts";
 export type {
   IArrangedProcessProviderBuilder,

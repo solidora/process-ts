@@ -1,32 +1,13 @@
 import { readCall } from "./call.ts";
 import { readAs } from "./content.ts";
+import type { ICurrentProcess } from "./current-types.ts";
 import type { IProcessHost } from "./host.ts";
 import { launch } from "./launch.ts";
 import { OutputQueue } from "./output-queue.ts";
 import { Collector } from "./sinks.ts";
 import { disposable } from "./streams.ts";
-import type {
-  IProcessExit,
-  IProcessProvider,
-  IRunningProcess,
-  ProcessFormat,
-  ProcessSignal,
-  ProcessStreamFormat,
-} from "./types.ts";
-import { assertOneOf } from "./validation.ts";
-
-const FORMATS: readonly ProcessFormat[] = ["text", "bytes"];
-const STREAM_FORMATS: readonly ProcessStreamFormat[] = ["text", "bytes", "lines"];
-
-/** Every signal that can be sent. */
-const SIGNALS: readonly ProcessSignal[] = Object.freeze([
-  "SIGTERM",
-  "SIGKILL",
-  "SIGINT",
-  "SIGHUP",
-  "SIGUSR1",
-  "SIGUSR2",
-]);
+import type { IProcessExit, IProcessProvider, IRunningProcess, ProcessSignal } from "./types.ts";
+import { assertOneOf, FORMATS, SIGNALS, STREAM_FORMATS } from "./validation.ts";
 
 /** The outputs of `T` that `call` doesn't send elsewhere. */
 const unsentOf = <T>(
@@ -111,13 +92,17 @@ function streamRun(
   });
 }
 
-/** The provider that runs programs on `host`. */
-export function createProvider(host: IProcessHost): IProcessProvider {
+/** The provider that runs programs on `host`, itself in `current`. */
+export function createProvider<TCurrent extends ICurrentProcess>(
+  host: IProcessHost,
+  current: TCurrent,
+): IProcessProvider & { readonly current: TCurrent } {
   // What the options say decides the exact type of what each gives: only the signatures tell it.
   return Object.freeze({
     run: (program: string, args: readonly string[] = [], options: object = {}) =>
       run(host, program, args, options),
     streamRun: (program: string, args: readonly string[] = [], options: object = {}) =>
       streamRun(host, program, args, options),
-  }) as IProcessProvider;
+    current,
+  }) as unknown as IProcessProvider & { readonly current: TCurrent };
 }

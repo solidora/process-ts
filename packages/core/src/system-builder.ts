@@ -1,5 +1,7 @@
+import { createCurrentProcess } from "./current-process.ts";
+import { NativeCurrentHost } from "./native-current-host.ts";
 import { NativeHost } from "./native-host.ts";
-import { assertNodeModules, type INodeModules } from "./node-modules.ts";
+import { assertNodeModules, type ICurrentNodeModules, type INodeModules } from "./node-modules.ts";
 import { createProvider } from "./process-provider.ts";
 import type { IProcessProvider } from "./types.ts";
 
@@ -19,12 +21,17 @@ export interface IProcessProviderBuilder {
 }
 
 /** Starts building a native process provider on the Node modules `node`. */
-export function createNativeProcessProvider(node: INodeModules): IProcessProviderBuilder {
+export function createNativeProcessProvider(
+  node: INodeModules & ICurrentNodeModules,
+): IProcessProviderBuilder {
   return {
     asNative: () => ({
       create: () => {
         assertNodeModules(node);
-        return createProvider(new NativeHost(node));
+        return createProvider(
+          new NativeHost(node),
+          createCurrentProcess(new NativeCurrentHost(node), {}),
+        );
       },
     }),
   };

@@ -11,7 +11,7 @@
 
 ## Solid processes. Own run. Better tests.
 
-`@solidora/process` is a plain and DI-friendly object that replaces direct calls to `node:child_process`: run programs, follow them while they run, and stop them.
+`@solidora/process` is a plain and DI-friendly object that replaces direct calls to `node:child_process` or to the global `process`: run programs, follow them while they run and stop them, and read, print or exit in your own.
 
 The system's programs in production, only the programs you declare in tests.  
 ESM and CommonJS, for Node, Deno and Bun. The deterministic provider also runs in browsers and Workers.
@@ -23,7 +23,7 @@ ESM and CommonJS, for Node, Deno and Bun. The deterministic provider also runs i
 
 ## Philosophy
 
-`@solidora/process` makes running programs an explicit, injectable dependency: a single object that runs a program or follows it, swappable per call site.
+`@solidora/process` makes running programs an explicit, injectable dependency: a single object that runs programs and gives access to the one your code runs in, swappable per call site.
 
 Programs are scoped per call site and never leak into unrelated code, making tests deterministic by design. In a test, the only programs are the ones your test declared, and no real one ever starts. No global patch, no script to install on the test machine.
 
@@ -36,6 +36,7 @@ Your code says what it needs ("run `git` with these arguments") instead of how t
 - **Exit codes are results**: a program that ends with an error code doesn't throw.
 - **Files and streams**: send a file or a stream as input, and the outputs to files or streams.
 - **Follow a program**: read what it prints while it runs, as text, bytes or lines.
+- **Your own program**: its arguments, input, outputs, signals and exit are injected too, as `current`.
 - **Clean stops**: a program is terminated at the end of its scope, or by an `AbortSignal`.
 - **Declared events**: in a test, a program can wait for an input or a signal, or take time on a clock that you move.
 - **Narrow interfaces**: code can ask for only what it uses, such as `IProcessRunner`.
@@ -157,17 +158,17 @@ createProcessProvider()
 
 `whenExhausted` says what a sequence does once every run was used: `"throw"` (the default) throws, `"cycle"` starts over from the first run, `"repeatLast"` keeps giving the last one.
 
-Running a program that isn't declared throws, and so does calling one with other `args` or `input` than the ones you declared.
+Running a program that isn't declared throws, and so does calling one with other `args` or `input` than the ones you declared. Using `current` without `forCurrentProcess` throws too.
 
 ## Baseline API
 
-Every process provider exposes the same two methods:
+Every process provider exposes the same surface:
 
 ```typescript
-interface IProcessProvider
-  extends
-    IProcessRunner, // run
-    IProcessStreamRunner {} // streamRun
+// run, streamRun
+interface IProcessProvider extends IProcessRunner, IProcessStreamRunner {
+  current: ICurrentProcess; // args, input, output, errorOutput, signals, exit
+}
 ```
 
 `run` waits for the end of the program, and gives its exit code and what it printed:
@@ -185,6 +186,46 @@ const { exitCode } = await build.waitForExit();
 ```
 
 Both take the same options: `input`, `output`, `errorOutput`, `as`, `currentDirectory`, `environmentVariables` and `signal`.
+
+`current` is the program that your code runs in. What a started program receives and prints, your code reads and writes here:
+
+```typescript
+async function greet({ current }: IProcessProvider): Promise<void> {
+  const greeting = current.args[0] ?? "hello";
+  for await (const name of current.input.streamRead({ as: "lines" })) {
+    await current.output.write(`${greeting} ${name}\n`);
+  }
+}
+```
+
+It also handles and sends signals, with `onSignal`, `waitForSignal` and `sendSignal`, and ends the program with `exit`.
+
+In a test, `forCurrentProcess` declares its arguments and input:
+
+```typescript
+const process = createProcessProvider()
+  .asArranged((arrange) =>
+    arrange.forCurrentProcess((current) =>
+      current.withFixedRun({ args: ["hi"], input: "ana\nbob\n" }),
+    ),
+  )
+  .create();
+await greet(process);
+expect(await process.current.output.read()).toBe("hi ana\nhi bob\n");
+```
+
+> [!WARNING]
+> Don't call `current.exit()` inside a `try`, a `catch` or a `finally`. In production nothing runs after it. In tests it can only stop your code by throwing a `ProcessExitInterruption`, so a `catch` would receive it and a `finally` would run. Choose the exit code there, and exit after:
+
+```typescript
+let exitCode = 0;
+try {
+  await deploy();
+} catch {
+  exitCode = 1;
+}
+current.exit(exitCode);
+```
 
 ## Errors
 
