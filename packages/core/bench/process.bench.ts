@@ -98,6 +98,7 @@ describe("arranged provider of one program", () => {
   });
 
   test("create one program", async ({ bench }) => {
+    await bench("create a provider", () => createProgram()).run();
     await bench("create 100 providers of one program", () => {
       for (let index = 0; index < BATCH; index++) createProgram();
     }).run();
